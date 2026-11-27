@@ -120,6 +120,23 @@ class CircleLifecycleTest {
         circle = circle.applyMemberTermsResponse("09170000002", accept = true, forTermsVersion = 2).getOrThrow()
         assertEquals("READY_TO_ACTIVATE", circle.lifecycleStatus)
         assertTrue(circle.allMembersAcceptedCurrentTerms)
+
+        // If organizer revises terms (contribution amount or schedule) before activation -> v3, previous v2 approval does NOT count
+        circle = circle.applyTermsRevision(
+            organizerId = "09170000001",
+            newContributionAmount = 75.0,
+            newScheduleText = "Monthly (End of month)"
+        ).getOrThrow()
+        assertEquals(3, circle.termsVersion)
+        assertEquals(150.0, circle.scheduledPayoutAmount, 0.001) // 75 * 2 members
+        assertEquals("AWAITING_ACCEPTANCE", circle.lifecycleStatus)
+        assertFalse(circle.allMembersAcceptedCurrentTerms)
+        assertEquals("PENDING", circle.members.first { it.userId == "09170000002" }.acceptanceStatus)
+
+        // Bob must explicitly accept v3 before activation can proceed
+        circle = circle.applyMemberTermsResponse("09170000002", accept = true, forTermsVersion = 3).getOrThrow()
+        assertEquals("READY_TO_ACTIVATE", circle.lifecycleStatus)
+        assertTrue(circle.allMembersAcceptedCurrentTerms)
     }
 
     @Test

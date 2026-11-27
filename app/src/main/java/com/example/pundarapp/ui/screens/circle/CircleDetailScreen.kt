@@ -131,6 +131,16 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
     var addMemberQuery by remember { mutableStateOf("") }
     var addMemberError by remember { mutableStateOf<String?>(null) }
     var isAddingMember by remember { mutableStateOf(false) }
+    var showReviseTermsDialog by remember { mutableStateOf(false) }
+    var revisedContributionInput by remember(circle.contributionPerMonth) {
+        mutableStateOf(String.format(Locale.US, "%.0f", circle.contributionPerMonth))
+    }
+    var revisedScheduleInput by remember(circle.targetDate) {
+        mutableStateOf(circle.targetDate.ifBlank { "Bi-weekly (15th & 30th)" })
+    }
+    var reverseOrderOnRevise by remember { mutableStateOf(false) }
+    var isRevisingTerms by remember { mutableStateOf(false) }
+    var reviseTermsError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(memberToReplace, showAddMemberDialog) {
         if (memberToReplace != null || showAddMemberDialog) {
@@ -998,6 +1008,143 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
             },
             dismissButton = {
                 TextButton(onClick = { if (!isAddingMember) showAddMemberDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // ── REVISE PROPOSED TERMS DIALOG (Admin-Only, Pre-Activation, Resets Previous Approvals) ──
+    if (showReviseTermsDialog && isOrganizer && isPreActivation) {
+        AlertDialog(
+            onDismissRequest = { if (!isRevisingTerms) showReviseTermsDialog = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Column {
+                    Text(
+                        "Revise Proposed Circle Terms",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                        color = DetailTextPrimary
+                    )
+                    Text(
+                        "Issues Revised Terms v${circle.termsVersion + 1} • Resets Previous Approvals",
+                        fontSize = 11.sp,
+                        color = DetailBlue
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFFFFBEB),
+                        border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "Changing the contribution amount, schedule, or payout rotation before finalization issues Terms v${circle.termsVersion + 1}. Previous member approvals do not count for the revised proposal — all members must re-accept.",
+                            fontSize = 11.sp,
+                            color = Color(0xFF92400E),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = revisedContributionInput,
+                        onValueChange = {
+                            revisedContributionInput = it.filter { ch -> ch.isDigit() || ch == '.' }
+                            reviseTermsError = null
+                        },
+                        label = { Text("Fixed Contribution Amount (${circle.currency} / round)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Text("Contribution Schedule:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DetailTextPrimary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Bi-weekly (15th & 30th)", "Monthly (End of month)").forEach { sched ->
+                            val selected = revisedScheduleInput == sched
+                            Surface(
+                                onClick = { revisedScheduleInput = sched },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) DetailNavy else DetailSurfaceBg,
+                                border = BorderStroke(1.dp, if (selected) DetailNavy else DetailBorder),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    sched,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Color.White else DetailTextPrimary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { reverseOrderOnRevise = !reverseOrderOnRevise }
+                    ) {
+                        Checkbox(checked = reverseOrderOnRevise, onCheckedChange = { reverseOrderOnRevise = it })
+                        Text("Rotate / reorder member payout slots", fontSize = 12.sp, color = DetailTextPrimary)
+                    }
+
+                    reviseTermsError?.let {
+                        Text(it, color = Color(0xFFDC2626), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val newAmt = revisedContributionInput.toDoubleOrNull()
+                        if (newAmt == null || newAmt <= 0.0) {
+                            reviseTermsError = "Enter a valid positive contribution amount."
+                            return@Button
+                        }
+                        isRevisingTerms = true
+                        reviseTermsError = null
+                        scope.launch {
+                            val res = CircleRepository.reviseCircleTermsBeforeActivation(
+                                circleId = circle.id,
+                                organizerId = currentUserId,
+                                newContributionAmount = newAmt,
+                                newScheduleText = revisedScheduleInput,
+                                reversePayoutOrder = reverseOrderOnRevise
+                            )
+                            isRevisingTerms = false
+                            if (res.isSuccess) {
+                                showReviseTermsDialog = false
+                                reloadCircle()
+                                Toast.makeText(
+                                    context,
+                                    "Issued Revised Terms v${circle.termsVersion + 1}! All members have been notified to re-accept.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                reviseTermsError = res.exceptionOrNull()?.message
+                            }
+                        }
+                    },
+                    enabled = !isRevisingTerms,
+                    colors = ButtonDefaults.buttonColors(containerColor = DetailNavy),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        if (isRevisingTerms) "Issuing..." else "Issue Revised Terms v${circle.termsVersion + 1}",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!isRevisingTerms) showReviseTermsDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -2086,6 +2233,32 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                     )
                                 }
 
+                                // 3b. Admin-Only: Revise Contribution / Schedule / Order (Issues v+1)
+                                OutlinedButton(
+                                    onClick = {
+                                        revisedContributionInput = String.format(Locale.US, "%.0f", circle.contributionPerMonth)
+                                        revisedScheduleInput = circle.targetDate.ifBlank { "Bi-weekly (15th & 30th)" }
+                                        reverseOrderOnRevise = false
+                                        reviseTermsError = null
+                                        showReviseTermsDialog = true
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, DetailNavy),
+                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White)
+                                ) {
+                                    Icon(Icons.Filled.EditNote, contentDescription = null, tint = DetailNavy, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "Revise Proposed Terms (Resets Approvals)",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DetailNavy
+                                    )
+                                }
+
                                 // 4. Admin-Only: Cancel circle & create new proposal
                                 TextButton(
                                     onClick = {
@@ -2240,6 +2413,34 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         "Add Member Before Activation (Re-Accept Required)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DetailNavy,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                // Admin-Only: Revise proposed terms before activation (resets previous approvals)
+                                OutlinedButton(
+                                    onClick = {
+                                        revisedContributionInput = String.format(Locale.US, "%.0f", circle.contributionPerMonth)
+                                        revisedScheduleInput = circle.targetDate.ifBlank { "Bi-weekly (15th & 30th)" }
+                                        reverseOrderOnRevise = false
+                                        reviseTermsError = null
+                                        showReviseTermsDialog = true
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, DetailNavy),
+                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White)
+                                ) {
+                                    Icon(Icons.Filled.EditNote, contentDescription = null, tint = DetailNavy, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "Revise Proposed Terms (Resets Approvals)",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = DetailNavy,

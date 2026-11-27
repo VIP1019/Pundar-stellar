@@ -230,6 +230,73 @@ data class Circle(
         )
     }
 
+    /**
+     * Organizer revises the proposed contribution amount, schedule, or payout order BEFORE activation.
+     * Increments `termsVersion + 1` and invalidates all previous member approvals (`acceptanceStatus = "PENDING"`,
+     * `acceptedTermsVersion = 0`) so every non-organizer member must re-accept the revised proposal.
+     */
+    fun applyTermsRevision(
+        organizerId: String,
+        newContributionAmount: Double = contributionPerMonth,
+        newScheduleText: String = targetDate,
+        newOrderedMemberIds: List<String>? = null
+    ): Result<Circle> {
+        if (lifecycleStatus == "ACTIVE" || lifecycleStatus == "COMPLETED") {
+            return Result.failure(IllegalStateException("Cannot revise terms after Circle activation."))
+        }
+        if (creatorId != organizerId) {
+            return Result.failure(IllegalArgumentException("Only the Circle organizer can revise pre-activation terms."))
+        }
+        if (newContributionAmount <= 0.0) {
+            return Result.failure(IllegalArgumentException("Contribution amount must be greater than zero."))
+        }
+
+        val orderedList = if (!newOrderedMemberIds.isNullOrEmpty()) {
+            val byId = members.associateBy { it.userId.ifBlank { it.name } }
+            val reordered = newOrderedMemberIds.mapNotNull { byId[it] }
+            if (reordered.size == members.size) reordered else members
+        } else {
+            members
+        }
+
+        val nextVersion = termsVersion + 1
+        val resetMembers = orderedList.mapIndexed { idx, m ->
+            val isOrg = m.userId == organizerId
+            m.copy(
+                payoutRound = idx + 1,
+                acceptanceStatus = if (isOrg) "ACCEPTED" else "PENDING",
+                acceptedTermsVersion = if (isOrg) nextVersion else 0,
+                declineReason = ""
+            )
+        }
+        val newTarget = newContributionAmount * resetMembers.size
+        val record = CircleTransactionRecord(
+            id = "ctx_${System.currentTimeMillis()}",
+            type = "TERMS_REVISED",
+            title = "Revised Circle Terms (v$nextVersion): $newContributionAmount $currency · $newScheduleText",
+            memberName = creatorName.ifBlank { "Organizer" },
+            memberPhone = organizerId,
+            roundNumber = 0,
+            amount = newTarget,
+            currency = currency,
+            status = "CONFIRMED",
+            txHash = "REVISED-TERMS-V$nextVersion"
+        )
+
+        return Result.success(
+            copy(
+                contributionPerMonth = newContributionAmount,
+                targetDate = newScheduleText,
+                targetAmount = newTarget,
+                members = resetMembers,
+                termsVersion = nextVersion,
+                lifecycleStatus = "AWAITING_ACCEPTANCE",
+                isActive = false,
+                transactionHistory = listOf(record) + transactionHistory
+            )
+        )
+    }
+
     fun applyActivation(organizerId: String, newSorobanCircleId: Long, txHash: String, contractId: String): Result<Circle> {
         if (lifecycleStatus == "ACTIVE" || lifecycleStatus == "COMPLETED") {
             return Result.failure(IllegalStateException("Circle is already locked and active."))

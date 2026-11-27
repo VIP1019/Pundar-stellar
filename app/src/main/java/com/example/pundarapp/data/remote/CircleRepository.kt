@@ -1285,6 +1285,108 @@ object CircleRepository {
     }
 
     /**
+     * Organizer revises the Circle's proposed contribution amount, schedule, or rotating payout order
+     * BEFORE activation, increments `termsVersion + 1`, and resets all non-organizer members to
+     * `PENDING` (`acceptedTermsVersion = 0`) so previous approvals do not count for the revised proposal.
+     */
+    suspend fun reviseCircleTermsBeforeActivation(
+        circleId: String,
+        organizerId: String,
+        newContributionAmount: Double,
+        newScheduleText: String,
+        reversePayoutOrder: Boolean = false
+    ): Result<Circle> {
+        return try {
+            val circle = getCircleById(circleId, organizerId)
+                ?: return Result.failure(Exception("Circle not found."))
+            if (circle.lifecycleStatus == "ACTIVE" || circle.lifecycleStatus == "COMPLETED") {
+                return Result.failure(Exception("Active or completed Circles are locked on Soroban. Terms cannot be modified."))
+            }
+            if (!isCircleOrganizer(circle, organizerId)) {
+                return Result.failure(Exception("Only the Circle admin/organizer can revise pre-activation terms."))
+            }
+            if (newContributionAmount <= 0.0) {
+                return Result.failure(Exception("Contribution amount must be greater than zero."))
+            }
+
+            val baseList = if (reversePayoutOrder && circle.members.size > 2) {
+                val org = circle.members.first()
+                listOf(org) + circle.members.drop(1).reversed()
+            } else {
+                circle.members
+            }
+
+            val nextVersion = circle.termsVersion + 1
+            val updatedMembers = baseList.mapIndexed { idx, m ->
+                val isOrg = m.userId == organizerId || isCircleOrganizer(circle, m.userId)
+                m.copy(
+                    payoutRound = idx + 1,
+                    acceptanceStatus = if (isOrg) "ACCEPTED" else "PENDING",
+                    acceptedTermsVersion = if (isOrg) nextVersion else 0,
+                    declineReason = ""
+                )
+            }
+            val newTarget = newContributionAmount * updatedMembers.size
+            val record = CircleTransactionRecord(
+                id = "ctx_${System.currentTimeMillis()}",
+                type = "TERMS_REVISED",
+                title = "Revised Circle Terms Issued (v$nextVersion) — ${String.format("%,.0f", newContributionAmount)} ${circle.currency} · $newScheduleText",
+                memberName = circle.creatorName.ifBlank { "Organizer" },
+                memberPhone = organizerId,
+                roundNumber = 0,
+                amount = newTarget,
+                currency = circle.currency,
+                status = "CONFIRMED",
+                txHash = "REVISED-TERMS-V$nextVersion"
+            )
+
+            val updatedCircle = circle.copy(
+                contributionPerMonth = newContributionAmount,
+                targetDate = newScheduleText,
+                targetAmount = newTarget,
+                members = updatedMembers,
+                termsVersion = nextVersion,
+                lifecycleStatus = "AWAITING_ACCEPTANCE",
+                isActive = false,
+                transactionHistory = listOf(record) + circle.transactionHistory
+            )
+            updateCircle(updatedCircle)
+
+            updatedMembers.filter { it.userId != organizerId && !isCircleOrganizer(circle, it.userId) }.forEach { invitee ->
+                sendInvitation(
+                    circleId = circle.id,
+                    inviteeUserId = invitee.userId.ifBlank { invitee.name },
+                    inviteeName = invitee.name,
+                    inviteeInitials = invitee.initials,
+                    inviterName = circle.creatorName.ifBlank { "Organizer" },
+                    inviterScore = 800,
+                    circleName = circle.name,
+                    contributionAmount = newContributionAmount,
+                    memberCount = updatedMembers.size,
+                    termsVersion = nextVersion,
+                    scheduleText = newScheduleText,
+                    currency = circle.currency
+                )
+                if (invitee.userId.isNotBlank()) {
+                    runCatching {
+                        NotificationRepository.sendNotification(
+                            userId = invitee.userId,
+                            title = "Circle Terms Revised (v$nextVersion) — Re-Acceptance Required",
+                            message = "${circle.creatorName.ifBlank { "Organizer" }} updated the proposed terms for '${circle.name}' to ${String.format("%,.2f", newContributionAmount)} ${circle.currency} ($newScheduleText). Previous approvals are reset; please review and accept Terms v$nextVersion.",
+                            kind = "CIRCLE"
+                        )
+                    }
+                }
+            }
+
+            Result.success(updatedCircle)
+        } catch (e: Exception) {
+            Log.e(TAG, "reviseCircleTermsBeforeActivation failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Locks and activates the Circle on Soroban after verifying that all final participants
      * have accepted the exact same [Circle.termsVersion].
      */
