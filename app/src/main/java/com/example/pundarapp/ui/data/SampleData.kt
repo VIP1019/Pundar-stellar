@@ -64,7 +64,7 @@ data class Circle(
     val members: List<CircleMember> = emptyList(),
     val isActive: Boolean = true,
     val currency: String = "XLM",
-    val escrowAddress: String = "CBGZJWLQHJSRWFS2HMBD5SRWY5BAIB76PS7S5MGFJXNN34NF4QDSE3Y3",
+    val escrowAddress: String = "CDXTYQK2RGIHTAXEAJPJKFLT63H2G3SDXNHGOHSXFZJQKI77UJSJP2XS",
     val escrowNetwork: String = "Stellar Testnet · Soroban",
     val payoutFrequencyValue: Int = 1,
     val payoutFrequencyUnit: String = "Months",
@@ -332,9 +332,28 @@ data class Circle(
         )
     }
 
-    fun applyRoundPayout(callerUserId: String, callerName: String, txHash: String): Result<Circle> {
+    fun applyRoundPayout(
+        callerUserId: String,
+        callerName: String,
+        txHash: String,
+        requestedRecipientId: String? = null,
+        requestedAmount: Double? = null
+    ): Result<Circle> {
         if (lifecycleStatus != "ACTIVE") {
             return Result.failure(IllegalStateException("Circle is not active."))
+        }
+        if (requestedRecipientId != null) {
+            val scheduled = currentRoundRecipient
+            if (scheduled == null || scheduled.userId != requestedRecipientId) {
+                return Result.failure(
+                    IllegalArgumentException("Payout rejected: requested recipient does not match the scheduled recipient for Round $currentRound.")
+                )
+            }
+        }
+        if (requestedAmount != null && kotlin.math.abs(requestedAmount - scheduledPayoutAmount) > 1e-6) {
+            return Result.failure(
+                IllegalArgumentException("Payout rejected: requested amount does not match the scheduled payout of $scheduledPayoutAmount $currency.")
+            )
         }
         val isEnrolledCaller = members.any { it.userId == callerUserId || (it.userId.isBlank() && it.isYou) }
         if (!isEnrolledCaller) {

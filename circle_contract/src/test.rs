@@ -307,3 +307,137 @@ fn test_contribution_after_dissolve() {
 
     client.contribute(&circle_id, &member1, &amount);
 }
+
+
+// ------------------------- Week 3: payout controls -------------------------
+
+fn two_member_circle<'a>(
+    env: &'a Env,
+) -> (PundarCircleContractClient<'a>, TokenClient<'a>, Address, Address, Address, u64) {
+    let member1 = Address::generate(env);
+    let member2 = Address::generate(env);
+    let (client, token_id, token_client) = setup_env_and_token(env, &[member1.clone(), member2.clone()]);
+    let members = Vec::from_array(env, [member1.clone(), member2.clone()]);
+    let circle_id = client.create_circle(&members, &1_000, &members, &token_id, &3_600);
+    (client, token_client, member1, member2, token_id, circle_id)
+}
+
+#[test]
+fn test_request_payout_succeeds_and_advances_to_next_round() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, token_client, m1, m2, _, circle_id) = two_member_circle(&env);
+
+    client.contribute(&circle_id, &m1, &1_000);
+    client.contribute(&circle_id, &m2, &1_000);
+
+    let before = token_client.balance(&m1);
+    // Any enrolled member (m2) may request the payout for the scheduled recipient (m1) with the exact amount.
+    client.request_payout(&circle_id, &m2, &m1, &2_000);
+    assert_eq!(token_client.balance(&m1), before + 2_000);
+
+    let state = client.get_circle_state(&circle_id);
+    assert_eq!(state.current_cycle, 2);
+    assert_eq!(state.next_payout_index, 1);
+    assert_eq!(state.paid_rounds.len(), 1);
+
+    // Next round can proceed: contributions are reset and the next recipient (m2) is scheduled.
+    client.contribute(&circle_id, &m1, &1_000);
+    client.contribute(&circle_id, &m2, &1_000);
+    client.request_payout(&circle_id, &m1, &m2, &2_000);
+    assert!(client.get_circle_state(&circle_id).completed);
+}
+
+#[test]
+#[should_panic(expected = "Requested recipient does not match scheduled recipient")]
+fn test_reject_payout_to_wrong_recipient() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, m1, m2, _, circle_id) = two_member_circle(&env);
+
+    client.contribute(&circle_id, &m1, &1_000);
+    client.contribute(&circle_id, &m2, &1_000);
+
+    // Round 1 recipient is m1; requesting payout to m2 must be rejected.
+    client.request_payout(&circle_id, &m1, &m2, &2_000);
+}
+
+#[test]
+#[should_panic(expected = "Requested amount does not match deterministic scheduled payout")]
+fn test_reject_payout_with_wrong_amount() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, m1, m2, _, circle_id) = two_member_circle(&env);
+
+    client.contribute(&circle_id, &m1, &1_000);
+    client.contribute(&circle_id, &m2, &1_000);
+
+    // Correct recipient but inflated amount must be rejected.
+    client.request_payout(&circle_id, &m1, &m1, &5_000);
+}
+
+#[test]
+#[should_panic(expected = "Caller is not an enrolled member of this circle")]
+fn test_reject_payout_request_from_non_member() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, m1, m2, _, circle_id) = two_member_circle(&env);
+    let outsider = Address::generate(&env);
+
+    client.contribute(&circle_id, &m1, &1_000);
+    client.contribute(&circle_id, &m2, &1_000);
+
+    client.request_payout(&circle_id, &outsider, &m1, &2_000);
+}
+
+#[test]
+#[should_panic(expected = "Not all members have contributed for this cycle")]
+fn test_request_payout_blocked_when_one_member_has_not_paid() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, m1, _m2, _, circle_id) = two_member_circle(&env);
+
+    // Only m1 pays; m2 has not paid yet.
+    client.contribute(&circle_id, &m1, &1_000);
+    client.request_payout(&circle_id, &m1, &m1, &2_000);
+}
+
+#[test]
+#[should_panic(expected = "Requested recipient does not match scheduled recipient")]
+fn test_second_payout_request_for_same_round_is_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _, m1, m2, _, circle_id) = two_member_circle(&env);
+
+    client.contribute(&circle_id, &m1, &1_000);
+    client.contribute(&circle_id, &m2, &1_000);
+    client.request_payout(&circle_id, &m1, &m1, &2_000);
+
+    // Repeating the same Round 1 payout request (m1 again) is rejected: the round already advanced to m2.
+    client.request_payout(&circle_id, &m1, &m1, &2_000);
+}
+
+#[test]
+fn test_multiple_wallets_contribution_status_is_tracked_per_member() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let m1 = Address::generate(&env);
+    let m2 = Address::generate(&env);
+    let m3 = Address::generate(&env);
+    let m4 = Address::generate(&env);
+    let (client, token_id, _) =
+        setup_env_and_token(&env, &[m1.clone(), m2.clone(), m3.clone(), m4.clone()]);
+    let members = Vec::from_array(&env, [m1.clone(), m2.clone(), m3.clone(), m4.clone()]);
+    let circle_id = client.create_circle(&members, &500, &members, &token_id, &3_600);
+
+    client.contribute(&circle_id, &m1, &500);
+    client.contribute(&circle_id, &m3, &500);
+
+    let state = client.get_circle_state(&circle_id);
+    assert_eq!(state.contributions.get(m1.clone()), Some(true));
+    assert_eq!(state.contributions.get(m2.clone()), Some(false));
+    assert_eq!(state.contributions.get(m3.clone()), Some(true));
+    assert_eq!(state.contributions.get(m4.clone()), Some(false));
+    assert_eq!(state.pooled_amount, 1_000);
+}

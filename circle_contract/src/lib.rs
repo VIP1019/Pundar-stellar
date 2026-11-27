@@ -140,7 +140,52 @@ impl PundarCircleContract {
         env.storage().persistent().set(&DataKey::CircleSt(circle_id), &state);
     }
 
+    /// Triggers the scheduled payout for the active round (recipient and amount are derived from locked state).
     pub fn check_and_payout(env: Env, circle_id: u64) {
+        Self::execute_payout(env, circle_id);
+    }
+
+    /// Member-initiated payout request. The caller must be an enrolled member and may only *confirm* the
+    /// recipient and amount; the contract rejects the request if either differs from the locked schedule.
+    pub fn request_payout(
+        env: Env,
+        circle_id: u64,
+        caller: Address,
+        requested_recipient: Address,
+        requested_amount: i128,
+    ) {
+        caller.require_auth();
+
+        let cfg: CircleConfig = env.storage().persistent().get(&DataKey::CircleCfg(circle_id)).expect("Circle not found");
+        let state: CircleState = env.storage().persistent().get(&DataKey::CircleSt(circle_id)).expect("State not found");
+
+        if !cfg.members.contains(&caller) {
+            panic!("Caller is not an enrolled member of this circle");
+        }
+        if state.dissolved {
+            panic!("Circle is dissolved");
+        }
+        if state.completed {
+            panic!("Circle has already completed all payout rounds");
+        }
+        if state.paid_rounds.contains(&state.current_cycle) {
+            panic!("Current round has already been paid out");
+        }
+
+        let scheduled_recipient = cfg.payout_order.get(state.next_payout_index).expect("Payout order error");
+        if requested_recipient != scheduled_recipient {
+            panic!("Requested recipient does not match scheduled recipient");
+        }
+
+        let expected_payout = cfg.contribution_amount * (cfg.members.len() as i128);
+        if requested_amount != expected_payout {
+            panic!("Requested amount does not match deterministic scheduled payout");
+        }
+
+        Self::execute_payout(env, circle_id);
+    }
+
+    fn execute_payout(env: Env, circle_id: u64) {
         let cfg: CircleConfig = env.storage().persistent().get(&DataKey::CircleCfg(circle_id)).expect("Circle not found");
         let mut state: CircleState = env.storage().persistent().get(&DataKey::CircleSt(circle_id)).expect("State not found");
 

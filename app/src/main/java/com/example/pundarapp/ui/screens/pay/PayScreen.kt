@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -45,6 +47,22 @@ fun PayScreen(navController: NavController) {
     val settledCount  = bills.count { it.status == BillStatus.SETTLED }
     val pendingCount  = bills.count { it.status == BillStatus.PENDING || it.status == BillStatus.PARTIAL }
     val monthTotal    = bills.sumOf { it.yourShare }
+    var billFilter by remember { mutableStateOf("ALL") }
+    var billSort by remember { mutableStateOf("HIGH") }
+    val filteredBills = bills
+        .filter { b ->
+            when (billFilter) {
+                "PENDING" -> b.status == BillStatus.PENDING || b.status == BillStatus.PARTIAL
+                "SETTLED" -> b.status == BillStatus.SETTLED
+                else -> true
+            }
+        }
+        .let { list ->
+            when (billSort) {
+                "LOW" -> list.sortedBy { it.totalAmount }
+                else -> list.sortedByDescending { it.totalAmount }
+            }
+        }
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
     val pullState = rememberPullToRefreshState()
@@ -346,23 +364,51 @@ fun PayScreen(navController: NavController) {
                 }
 
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Recent Splits",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            color = PundarTheme.colors.textPrimary
-                        )
-                        Text(
-                            "${bills.size} bills",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = PundarTheme.colors.textMuted
-                        )
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { navController.navigate(Routes.ALL_ACTIVITY) },
+                                modifier = Modifier.weight(1f).height(38.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Filled.ReceiptLong, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("All Transactions", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { navController.navigate(Routes.CIRCLE) { launchSingleTop = true } },
+                                modifier = Modifier.weight(1f).height(38.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Filled.Groups, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("PUNDAR Circle", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Recent Splits",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = PundarTheme.colors.textPrimary
+                            )
+                            Text(
+                                "${bills.size} bills",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PundarTheme.colors.textMuted
+                            )
+                        }
                     }
                 }
 
@@ -373,7 +419,59 @@ fun PayScreen(navController: NavController) {
                         }
                     }
                 } else {
-                    itemsIndexed(bills.toList()) { idx, bill ->
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "ALL" to "All (${bills.size})",
+                                "PENDING" to "Pending ($pendingCount)",
+                                "SETTLED" to "Settled ($settledCount)"
+                            ).forEach { (key, label) ->
+                                val selected = billFilter == key
+                                Surface(
+                                    onClick = { billFilter = key },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) Color(0xFF0B1B3D) else Color.White,
+                                    border = BorderStroke(1.dp, if (selected) Color(0xFF0B1B3D) else Color(0xFFE2E8F0))
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color.White else Color(0xFF475569),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            listOf("HIGH" to "Highest Amount", "LOW" to "Lowest Amount").forEach { (key, label) ->
+                                val selected = billSort == key
+                                Surface(
+                                    onClick = { billSort = key },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) Color(0xFFEFF6FF) else Color.White,
+                                    border = BorderStroke(1.dp, if (selected) Color(0xFF2563EB) else Color(0xFFE2E8F0))
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color(0xFF1D4ED8) else Color(0xFF64748B),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    itemsIndexed(filteredBills) { idx, bill ->
                         Box(Modifier.padding(horizontal = 20.dp)) {
                             BillCard(
                                 bill = bill,

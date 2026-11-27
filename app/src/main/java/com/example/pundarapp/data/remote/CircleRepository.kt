@@ -1511,13 +1511,24 @@ object CircleRepository {
         circleId: String,
         callerUserId: String,
         callerName: String,
-        txHash: String
+        txHash: String,
+        requestedRecipientId: String? = null,
+        requestedAmount: Double? = null
     ): Result<Circle> {
         return try {
             val circle = getCircleById(circleId, callerUserId)
                 ?: return Result.failure(Exception("Circle not found."))
             if (circle.lifecycleStatus != "ACTIVE") {
                 return Result.failure(Exception("Circle is not active."))
+            }
+            if (circle.members.none { it.userId == callerUserId || it.isYou }) {
+                return Result.failure(Exception("Only enrolled Circle members can invoke the scheduled payout."))
+            }
+            if (requestedRecipientId != null && circle.currentRoundRecipient?.userId != requestedRecipientId) {
+                return Result.failure(Exception("Payout rejected: requested recipient does not match the scheduled recipient for Round ${circle.currentRound}."))
+            }
+            if (requestedAmount != null && kotlin.math.abs(requestedAmount - circle.scheduledPayoutAmount) > 1e-6) {
+                return Result.failure(Exception("Payout rejected: requested amount does not match the scheduled payout."))
             }
             if (!circle.allCurrentRoundContributionsComplete) {
                 return Result.failure(Exception("Payout rejected: Not all members have contributed for Round ${circle.currentRound}."))

@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -1204,6 +1206,17 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 showContributeDialog = false
                                 mpinInput = ""
                                 reloadCircle()
+                                AppState.addHomeActivity(
+                                    HomeActivity(
+                                        icon = "savings",
+                                        title = circle.name,
+                                        subtitle = "Round ${circle.currentRound} contribution paid",
+                                        amount = "-${if (circle.currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)}${if (circle.currency == "PHP") "" else " ${circle.currency}"}",
+                                        isPositive = false,
+                                        module = "Circle",
+                                        referenceId = txHash
+                                    )
+                                )
                                 AppState.requestHomeRefresh()
                                 Toast.makeText(
                                     context,
@@ -1309,7 +1322,9 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 sorobanCircleId = circle.sorobanCircleId,
                                 scheduledRecipientKey = recipientKey,
                                 scheduledPayoutXlm = payoutXlm,
-                                roundNumber = circle.currentRound
+                                roundNumber = circle.currentRound,
+                                contributionXlm = if (circle.currency == "PHP") AppState.phpToXlm(circle.contributionPerMonth) else circle.contributionPerMonth,
+                                memberCount = circle.members.size
                             )
                             val txHash = if (netRes.isSuccess) {
                                 netRes.getOrThrow()
@@ -1329,13 +1344,26 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 circleId = circle.id,
                                 callerUserId = currentUserId,
                                 callerName = currentUserName,
-                                txHash = txHash
+                                txHash = txHash,
+                                requestedRecipientId = currentRecipient?.userId,
+                                requestedAmount = scheduledPayout
                             )
                             isProcessingTx = false
                             if (repoRes.isSuccess) {
                                 showPayoutDialog = false
                                 mpinInput = ""
                                 reloadCircle()
+                                AppState.addHomeActivity(
+                                    HomeActivity(
+                                        icon = "savings",
+                                        title = circle.name,
+                                        subtitle = "Round $paidRoundNum payout to $recName",
+                                        amount = "${if (currentRecipient?.isYou == true) "+" else ""}${if (circle.currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", scheduledPayout)}${if (circle.currency == "PHP") "" else " ${circle.currency}"}",
+                                        isPositive = currentRecipient?.isYou == true,
+                                        module = "Circle",
+                                        referenceId = txHash
+                                    )
+                                )
                                 AppState.requestHomeRefresh()
                                 activeInvoiceReceipt = CircleTransactionRecord(
                                     id = "INV-PCR-2026-00$paidRoundNum",
@@ -3018,25 +3046,153 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                "Recorded Circle Transactions (Paid & Unpaid Log)",
+                                "Transaction History",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.sp,
                                 color = DetailTextPrimary
                             )
                             Text(
-                                "Complete ledger transparency including date, time, amount, and payment status for all members.",
+                                "Every payment with date, time, amount, sender, and status. Tap a transaction to view it on Stellar Testnet.",
                                 fontSize = 11.sp,
                                 color = DetailTextSecondary
                             )
 
-                            if (circle.transactionHistory.isEmpty()) {
+                            var historyFilter by remember { mutableStateOf("ALL") }
+                            var statusFilter by remember { mutableStateOf("ALL") }
+                            var roundFilter by remember { mutableStateOf(0) } // 0 = all rounds
+                            var newestFirst by remember { mutableStateOf(true) }
+
+                            @Composable
+                            fun FilterChipRow(
+                                label: String,
+                                options: List<Pair<String, String>>,
+                                selectedKey: String,
+                                onSelect: (String) -> Unit
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(label, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = DetailTextSecondary, letterSpacing = 0.5.sp)
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        options.forEach { (key, text) ->
+                                            val selected = selectedKey == key
+                                            Surface(
+                                                onClick = { onSelect(key) },
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = if (selected) DetailNavy else DetailSurfaceBg,
+                                                border = BorderStroke(1.dp, if (selected) DetailNavy else DetailBorder)
+                                            ) {
+                                                Text(
+                                                    text,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) Color.White else DetailTextSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            FilterChipRow(
+                                "SHOW",
+                                listOf(
+                                    "ALL" to "All",
+                                    "CONTRIBUTION" to "Contributions",
+                                    "PAYOUT" to "Payouts",
+                                    "CONSENT" to "Terms & Consent",
+                                    "UNPAID" to "Unpaid"
+                                ),
+                                historyFilter
+                            ) { historyFilter = it }
+                            FilterChipRow(
+                                "STATUS",
+                                listOf("ALL" to "Any", "OK" to "Confirmed", "FAIL" to "Failed / Declined"),
+                                statusFilter
+                            ) { statusFilter = it }
+                            FilterChipRow(
+                                "ROUND",
+                                listOf("0" to "All rounds") + (1..totalMembers).map { it.toString() to "Round $it" },
+                                roundFilter.toString()
+                            ) { roundFilter = it.toInt() }
+                            FilterChipRow(
+                                "ORDER",
+                                listOf("NEW" to "Newest first", "OLD" to "Oldest first"),
+                                if (newestFirst) "NEW" else "OLD"
+                            ) { newestFirst = it == "NEW" }
+
+                            if (historyFilter == "UNPAID") {
+                                val unpaid = circle.members.filter { it.status != ContributionStatus.PAID }
+                                if (unpaid.isEmpty()) {
+                                    Text("All members have paid for Round ${circle.currentRound}.", fontSize = 12.sp, color = Color(0xFF059669))
+                                } else {
+                                    unpaid.forEach { m ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(m.name, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = DetailTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("Round ${circle.currentRound} • Not yet paid", fontSize = 11.sp, color = DetailTextSecondary)
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text("₱${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)}", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = DetailNavy)
+                                                Text(if (m.status == ContributionStatus.OVERDUE) "FAILED" else "PENDING", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (m.status == ContributionStatus.OVERDUE) Color(0xFFDC2626) else Color(0xFFB45309))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            val visibleHistory = circle.transactionHistory
+                                .filter { tx ->
+                                    when (historyFilter) {
+                                        "CONTRIBUTION" -> tx.type == "CONTRIBUTION" || tx.type == "FAILED_PAYMENT"
+                                        "PAYOUT" -> tx.type == "PAYOUT" || tx.type == "ROUND_PAYOUT"
+                                        "CONSENT" -> tx.type in listOf("TERMS_ACCEPTED", "TERMS_DECLINED", "TERMS_REVISED", "PROPOSAL_CREATED", "CIRCLE_ACTIVATION")
+                                        "UNPAID" -> false
+                                        else -> true
+                                    }
+                                }
+                                .filter { tx ->
+                                    val failed = tx.status == "FAILED" || tx.status == "DECLINED"
+                                    when (statusFilter) {
+                                        "OK" -> !failed
+                                        "FAIL" -> failed
+                                        else -> true
+                                    }
+                                }
+                                .filter { tx -> roundFilter == 0 || tx.roundNumber == roundFilter }
+                                .let { list -> if (newestFirst) list.sortedByDescending { it.timestamp } else list.sortedBy { it.timestamp } }
+
+                            if (visibleHistory.isNotEmpty() || historyFilter != "UNPAID") {
+                                Text(
+                                    "${visibleHistory.size} transaction${if (visibleHistory.size == 1) "" else "s"} shown",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DetailTextSecondary
+                                )
+                            }
+
+                            if (visibleHistory.isEmpty() && historyFilter != "UNPAID") {
                                 Text("No transactions recorded yet.", fontSize = 12.sp, color = DetailTextSecondary)
                             } else {
-                                circle.transactionHistory.forEachIndexed { idx, tx ->
+                                visibleHistory.forEachIndexed { idx, tx ->
                                     val isFail = tx.status == "FAILED" || tx.status == "DECLINED"
+                                    val hasLink = tx.txHash.length >= 32 && !tx.txHash.startsWith("0x") && !tx.txHash.contains("-")
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .clickable(enabled = hasLink) {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://stellar.expert/explorer/testnet/tx/${tx.txHash}"))
+                                                )
+                                            }
                                             .padding(vertical = 4.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.Top
@@ -3049,10 +3205,23 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                 color = if (isFail) Color(0xFFDC2626) else DetailTextPrimary
                                             )
                                             Text(
-                                                "${tx.memberName} • ${tx.formattedTime}",
+                                                "${if (tx.type == "PAYOUT" || tx.type == "ROUND_PAYOUT") "Recipient" else "Sender"}: ${tx.memberName.ifBlank { "Circle" }}",
                                                 fontSize = 11.sp,
                                                 color = DetailTextSecondary
                                             )
+                                            Text(
+                                                "${tx.formattedTime}${if (tx.roundNumber > 0) " • Round ${tx.roundNumber}" else ""}",
+                                                fontSize = 11.sp,
+                                                color = DetailTextSecondary
+                                            )
+                                            if (hasLink) {
+                                                Text(
+                                                    "Tx ${tx.txHash.take(8)}...${tx.txHash.takeLast(6)} • View on Stellar",
+                                                    fontSize = 10.sp,
+                                                    color = DetailBlue,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
                                             Text(
@@ -3069,7 +3238,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                             )
                                         }
                                     }
-                                    if (idx < circle.transactionHistory.size - 1) {
+                                    if (idx < visibleHistory.size - 1) {
                                         HorizontalDivider(color = DetailBorder)
                                     }
                                 }

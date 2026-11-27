@@ -5,6 +5,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -58,6 +60,25 @@ fun CircleScreen(navController: NavController) {
     val pendingCount = AppState.circles.count {
         it.lifecycleStatus in listOf("AWAITING_ACCEPTANCE", "DECLINED_REVISION_NEEDED", "READY_TO_ACTIVATE")
     }
+    var circleStatusFilter by remember { mutableStateOf("ALL") }
+    var circleSortOrder by remember { mutableStateOf("HIGH_PAYOUT") }
+    val filteredCircles = AppState.circles.toList()
+        .filter { c ->
+            when (circleStatusFilter) {
+                "ACTIVE" -> c.lifecycleStatus == "ACTIVE"
+                "CONSENT" -> c.lifecycleStatus in listOf("AWAITING_ACCEPTANCE", "READY_TO_ACTIVATE")
+                "DECLINED" -> c.lifecycleStatus == "DECLINED_REVISION_NEEDED"
+                "COMPLETED" -> c.lifecycleStatus == "COMPLETED"
+                else -> true
+            }
+        }
+        .let { list ->
+            when (circleSortOrder) {
+                "LOW_PAYOUT" -> list.sortedBy { it.scheduledPayoutAmount }
+                "MEMBERS" -> list.sortedByDescending { it.members.size }
+                else -> list.sortedByDescending { it.scheduledPayoutAmount }
+            }
+        }
 
     LaunchedEffect(Unit) {
         AppState.refreshCircles()
@@ -413,23 +434,53 @@ fun CircleScreen(navController: NavController) {
                 }
             }
 
-            // ── MY CIRCLES DASHBOARD LIST ───────────────────────────
+            // ── MY CIRCLES DASHBOARD LIST (With Filter, Sort & Pay/History Integration) ──
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "My Savings Circles",
-                        fontWeight    = FontWeight.Bold,
-                        fontSize      = 17.sp,
-                        color         = PundarTheme.colors.textPrimary
-                    )
-                    TextButton(onClick = { navController.navigate(Routes.CIRCLE_CREATE) }) {
-                        Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Create Circle", fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { navController.navigate(Routes.ALL_ACTIVITY) },
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.ReceiptLong, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("All Transactions", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { navController.navigate(Routes.PAY) { launchSingleTop = true } },
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.Payments, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("PUNDAR Pay", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "My Savings Circles",
+                            fontWeight    = FontWeight.Bold,
+                            fontSize      = 17.sp,
+                            color         = PundarTheme.colors.textPrimary
+                        )
+                        TextButton(onClick = { navController.navigate(Routes.CIRCLE_CREATE) }) {
+                            Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Create Circle", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -441,7 +492,72 @@ fun CircleScreen(navController: NavController) {
                     }
                 }
             } else {
-                itemsIndexed(AppState.circles.toList()) { idx, circle ->
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "ALL" to "All (${AppState.circles.size})",
+                                "ACTIVE" to "Active ($activeCount)",
+                                "CONSENT" to "Consent",
+                                "DECLINED" to "Declined",
+                                "COMPLETED" to "Completed"
+                            ).forEach { (key, label) ->
+                                val selected = circleStatusFilter == key
+                                Surface(
+                                    onClick = { circleStatusFilter = key },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) Color(0xFF0B1B3D) else Color.White,
+                                    border = BorderStroke(1.dp, if (selected) Color(0xFF0B1B3D) else Color(0xFFE2E8F0))
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color.White else Color(0xFF475569),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "HIGH_PAYOUT" to "Highest Payout",
+                                "LOW_PAYOUT" to "Lowest Payout",
+                                "MEMBERS" to "Most Members"
+                            ).forEach { (key, label) ->
+                                val selected = circleSortOrder == key
+                                Surface(
+                                    onClick = { circleSortOrder = key },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) Color(0xFFEFF6FF) else Color.White,
+                                    border = BorderStroke(1.dp, if (selected) Color(0xFF2563EB) else Color(0xFFE2E8F0))
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color(0xFF1D4ED8) else Color(0xFF64748B),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(filteredCircles) { idx, circle ->
                     Box(Modifier.padding(horizontal = 20.dp)) {
                         CircleCard(circle = circle, index = idx) {
                             navController.navigate(Routes.circleDetail(circle.id))

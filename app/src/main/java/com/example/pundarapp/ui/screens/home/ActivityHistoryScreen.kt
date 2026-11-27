@@ -3,6 +3,8 @@ package com.example.pundarapp.ui.screens.home
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -64,15 +66,47 @@ fun ActivityHistoryScreen(navController: NavController) {
                     Text("No recent activities.", color = PundarTheme.colors.textMuted)
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)
+                var moduleFilter by remember { mutableStateOf("All") }
+                var directionFilter by remember { mutableStateOf("All") }
+                var newestFirst by remember { mutableStateOf(true) }
+
+                val filtered = uniqueActivities
+                    .filter { moduleFilter == "All" || it.module.equals(moduleFilter, ignoreCase = true) }
+                    .filter {
+                        when (directionFilter) {
+                            "Received" -> it.isPositive
+                            "Sent" -> !it.isPositive
+                            else -> true
+                        }
+                    }
+                    .let { list -> if (newestFirst) list.sortedByDescending { it.timestamp } else list.sortedBy { it.timestamp } }
+
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    itemsIndexed(uniqueActivities) { _, activity ->
-                        ActivityRowClickable(
-                            activity = activity,
-                            onClick = { selectedActivity = activity }
-                        )
+                    HistoryChipRow(listOf("All", "Pay", "Circle", "Wallet", "Grow"), moduleFilter) { moduleFilter = it }
+                    HistoryChipRow(listOf("All", "Sent", "Received"), directionFilter) { directionFilter = it }
+                    HistoryChipRow(listOf("Newest first", "Oldest first"), if (newestFirst) "Newest first" else "Oldest first") {
+                        newestFirst = it == "Newest first"
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No transactions match these filters.", color = PundarTheme.colors.textMuted)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
+                    ) {
+                        itemsIndexed(filtered) { _, activity ->
+                            ActivityRowClickable(
+                                activity = activity,
+                                onClick = { selectedActivity = activity }
+                            )
+                        }
                     }
                 }
             }
@@ -84,6 +118,33 @@ fun ActivityHistoryScreen(navController: NavController) {
                 activity = activity,
                 onDismiss = { selectedActivity = null }
             )
+        }
+    }
+}
+
+@Composable
+private fun HistoryChipRow(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { option ->
+            val isSelected = option == selected
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (isSelected) PundarTheme.colors.brandPrimary else PundarTheme.colors.surfaceTertiary)
+                    .clickable { onSelect(option) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    option,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    color = if (isSelected) androidx.compose.ui.graphics.Color.White else PundarTheme.colors.textSecondary
+                )
+            }
         }
     }
 }

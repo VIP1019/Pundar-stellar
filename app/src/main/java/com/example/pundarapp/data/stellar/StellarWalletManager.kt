@@ -34,7 +34,8 @@ object StellarWalletManager {
     private const val IV_SIZE = 12
     private const val TAG_SIZE = 128
 
-    const val CIRCLE_CONTRACT_ID = "CBGZJWLQHJSRWFS2HMBD5SRWY5BAIB76PS7S5MGFJXNN34NF4QDSE3Y3"
+    // Week 3 contract (adds request_payout). Previous: CBGZJWLQHJSRWFS2HMBD5SRWY5BAIB76PS7S5MGFJXNN34NF4QDSE3Y3
+    const val CIRCLE_CONTRACT_ID = "CDXTYQK2RGIHTAXEAJPJKFLT63H2G3SDXNHGOHSXFZJQKI77UJSJP2XS"
 
     const val USDC_ASSET_CODE = "USDC"
     const val USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
@@ -457,17 +458,48 @@ object StellarWalletManager {
         sorobanCircleId: Long,
         scheduledRecipientKey: String,
         scheduledPayoutXlm: Double,
-        roundNumber: Int
+        roundNumber: Int,
+        contributionXlm: Double = 0.0,
+        memberCount: Int = 0
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             if (sorobanCircleId > 0L) {
-                val res = checkAndPayout(
+                // Preferred path: member-initiated request. The contract verifies caller membership,
+                // the scheduled recipient and the exact payout amount before releasing funds.
+                val payoutStroops = if (contributionXlm > 0.0 && memberCount > 0) {
+                    (contributionXlm * 10_000_000).toLong().toBigInteger() * memberCount.toBigInteger()
+                } else {
+                    (scheduledPayoutXlm * 10_000_000).toLong().toBigInteger()
+                }
+                val res = requestPayout(
+                    callerPublicKey = callerPublicKey,
+                    callerEncryptedSeed = callerEncryptedSeed,
+                    callerMpin = callerMpin,
+                    circleId = sorobanCircleId,
+                    recipientPublicKey = scheduledRecipientKey,
+                    amountStroops = payoutStroops
+                )
+                if (res.isSuccess && lastContractTxHash.isNotBlank()) {
+                    return@withContext Result.success(lastContractTxHash)
+                }
+                val rejection = res.exceptionOrNull()?.message.orEmpty()
+                // If the Circle really exists on-chain, a failed request is a genuine contract rejection
+                // (wrong recipient, wrong amount, incomplete round, duplicate payout, non-member caller)
+                // and must never fall back to a plain payment.
+                val existsOnChain = getCircleState(sorobanCircleId).isSuccess
+                if (existsOnChain) {
+                    return@withContext Result.failure(
+                        Exception("Soroban contract rejected the payout (recipient, amount, round completeness or duplicate check failed).")
+                    )
+                }
+                // Legacy path for Circles created on the earlier contract version.
+                val legacy = checkAndPayout(
                     callerPublicKey = callerPublicKey,
                     callerEncryptedSeed = callerEncryptedSeed,
                     callerMpin = callerMpin,
                     circleId = sorobanCircleId
                 )
-                if (res.isSuccess && lastContractTxHash.isNotBlank()) {
+                if (legacy.isSuccess && lastContractTxHash.isNotBlank()) {
                     return@withContext Result.success(lastContractTxHash)
                 }
             }
@@ -586,6 +618,39 @@ object StellarWalletManager {
             }
         } catch (e: Exception) {
             Log.e(TAG, "contribute failed", e)
+            Result.failure(e)
+        } finally {
+            decryptedSeed?.let { clearCharArray(it) }
+        }
+    }
+
+    suspend fun requestPayout(
+        callerPublicKey: String,
+        callerEncryptedSeed: String,
+        callerMpin: String,
+        circleId: Long,
+        recipientPublicKey: String,
+        amountStroops: BigInteger
+    ): Result<String> = withContext(Dispatchers.IO) {
+        var decryptedSeed: CharArray? = null
+        try {
+            decryptedSeed = decryptSecretSeed(callerEncryptedSeed, callerMpin)
+            val callerKeyPair = KeyPair.fromSecretSeed(decryptedSeed)
+
+            val args = listOf(
+                Scv.toUint64(BigInteger.valueOf(circleId)),
+                Scv.toAddress(callerPublicKey),
+                Scv.toAddress(recipientPublicKey),
+                Scv.toInt128(amountStroops)
+            )
+            val result = invokeContract(callerPublicKey, callerKeyPair, "request_payout", args)
+            if (result.isSuccess) {
+                Result.success("Payout successful")
+            } else {
+                Result.failure(result.exceptionOrNull()!!)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "requestPayout failed", e)
             Result.failure(e)
         } finally {
             decryptedSeed?.let { clearCharArray(it) }

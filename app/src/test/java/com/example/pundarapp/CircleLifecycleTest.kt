@@ -228,4 +228,61 @@ class CircleLifecycleTest {
         // Requirement 8: Duplicate payout attempt after completion must be rejected
         assertTrue(circle.applyRoundPayout("09170000001", "Alice (Organizer)", "TX_DUP_PAYOUT").isFailure)
     }
+
+    private fun activeCircleAllPaid(): Circle {
+        var circle = sampleProposal()
+            .applyMemberTermsResponse("09170000002", true, 1).getOrThrow()
+            .applyMemberTermsResponse("09170000003", true, 1).getOrThrow()
+            .applyActivation("09170000001", 10L, "TX_ACT", StellarWalletManager.CIRCLE_CONTRACT_ID).getOrThrow()
+        circle = circle.applyMemberContribution("09170000001", 50.0, "TX_R1_M1").getOrThrow()
+        circle = circle.applyMemberContribution("09170000002", 50.0, "TX_R1_M2").getOrThrow()
+        circle = circle.applyMemberContribution("09170000003", 50.0, "TX_R1_M3").getOrThrow()
+        return circle
+    }
+
+    @Test
+    fun `week 3 - wrong recipient is rejected and correct recipient is accepted`() {
+        val circle = activeCircleAllPaid()
+        // Round 1 recipient is Alice; asking to pay Bob must be rejected
+        val wrong = circle.applyRoundPayout("09170000002", "Bob", "TX_WRONG", requestedRecipientId = "09170000002")
+        assertTrue(wrong.isFailure)
+        // Correct scheduled recipient passes
+        val ok = circle.applyRoundPayout("09170000002", "Bob", "TX_OK", requestedRecipientId = "09170000001")
+        assertTrue(ok.isSuccess)
+    }
+
+    @Test
+    fun `week 3 - wrong payout amount is rejected`() {
+        val circle = activeCircleAllPaid()
+        assertTrue(circle.applyRoundPayout("09170000001", "Alice", "TX_BAD_AMT", requestedAmount = 999.0).isFailure)
+        assertTrue(circle.applyRoundPayout("09170000001", "Alice", "TX_AMT_OK", requestedAmount = 150.0).isSuccess)
+    }
+
+    @Test
+    fun `week 3 - second payout request for the same round is rejected and next round proceeds`() {
+        var circle = activeCircleAllPaid()
+        circle = circle.applyRoundPayout("09170000001", "Alice", "TX_P1", "09170000001", 150.0).getOrThrow()
+        assertEquals(2, circle.currentRound)
+        // Repeating the Round 1 payout (to Alice again) is rejected because Round 2 recipient is Bob
+        assertTrue(circle.applyRoundPayout("09170000001", "Alice", "TX_P1_DUP", requestedRecipientId = "09170000001").isFailure)
+        // And payout cannot fire again until Round 2 contributions are complete
+        assertTrue(circle.applyRoundPayout("09170000001", "Alice", "TX_P2_EARLY").isFailure)
+        // Round 2 can proceed normally
+        circle = circle.applyMemberContribution("09170000001", 50.0, "TX_R2_M1").getOrThrow()
+        assertFalse(circle.isCurrentRoundPayoutEligible)
+    }
+
+    @Test
+    fun `week 3 - contribution status shows who paid and who has not`() {
+        var circle = sampleProposal()
+            .applyMemberTermsResponse("09170000002", true, 1).getOrThrow()
+            .applyMemberTermsResponse("09170000003", true, 1).getOrThrow()
+            .applyActivation("09170000001", 10L, "TX_ACT", StellarWalletManager.CIRCLE_CONTRACT_ID).getOrThrow()
+        circle = circle.applyMemberContribution("09170000002", 50.0, "TX_R1_M2").getOrThrow()
+        assertEquals(ContributionStatus.PAID, circle.members.first { it.userId == "09170000002" }.status)
+        assertEquals(ContributionStatus.PENDING, circle.members.first { it.userId == "09170000001" }.status)
+        assertEquals(ContributionStatus.PENDING, circle.members.first { it.userId == "09170000003" }.status)
+        assertFalse(circle.isCurrentRoundPayoutEligible)
+        assertEquals("TX_R1_M2", circle.transactionHistory.first().txHash)
+    }
 }
