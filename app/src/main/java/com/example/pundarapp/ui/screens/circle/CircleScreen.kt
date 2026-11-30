@@ -368,9 +368,9 @@ fun CircleScreen(navController: NavController) {
 
                             Text(
                                 text = if (isBanned) {
-                                    "You are banned from joining other Circles due to: ${banReason.ifBlank { "Missed scheduled Circle payment" }}. Meet rehabilitation criteria (minimum wallet balance & obligation settlement) to restore access."
+                                    "Your off-chain participation standing is restricted due to: ${banReason.ifBlank { "Missed scheduled Circle payment" }}. PUNDAR Points are informational reliability indicators only (not cash, XLM, or collateral; no funds are slashed)."
                                 } else {
-                                    "On-time contribution: +15 pts • Full Circle completion: +25 pts • Missed payment: -50 pts & automatic Circle ban • Strict minimum balance enforced before joining."
+                                    "Off-chain reliability standing (informational only; not cash, XLM, or financial collateral): On-time contribution: +15 pts • Full Circle completion: +25 pts • Missed payment: -50 pts."
                                 },
                                 fontSize = 11.sp,
                                 color = PundarTheme.colors.textSecondary

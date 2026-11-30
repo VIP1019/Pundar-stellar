@@ -37,9 +37,16 @@ object StellarWalletManager {
     // Week 3 contract (adds request_payout). Previous: CBGZJWLQHJSRWFS2HMBD5SRWY5BAIB76PS7S5MGFJXNN34NF4QDSE3Y3
     const val CIRCLE_CONTRACT_ID = "CDXTYQK2RGIHTAXEAJPJKFLT63H2G3SDXNHGOHSXFZJQKI77UJSJP2XS"
 
+    // Project-issued Stellar Testnet asset for PUNDAR Circle (no real-world monetary value)
+    // Deployed SAC Tx: 3bf568c05037307000a19a94e69c6ffd287a88a3613c9e2f10625e51f31d586a
+    const val CIRCLE_ASSET_CODE = "PUNDAR"
+    const val CIRCLE_ASSET_ISSUER = "GCAF5BKYUJGBPVMVOKKKLQMIHSGFGBB2D32L62N2LPRCZWSXJGIH3L57"
+    const val CIRCLE_ASSET_SAC_ID = "CBORS4GVXZEHK46DUBRAQX7ZC6URRK6VXOU6JRKRQQN2HYTQYRET6MQD"
+
     const val USDC_ASSET_CODE = "USDC"
     const val USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
 
+    // Native Testnet XLM SAC (used for network fees, reserves, and native XLM Testnet circles)
     const val NATIVE_SAC_ID = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
 
     private val sorobanServer = SorobanServer(SOROBAN_URL)
@@ -352,15 +359,30 @@ object StellarWalletManager {
                 }
             }
 
-            val sorobanRes = createCircle(
+            // Prefer the project-issued Testnet asset SAC (CIRCLE_ASSET_SAC_ID), falling back to NATIVE_SAC_ID
+            // if a participant wallet has not yet established a trustline for the custom asset.
+            var sorobanRes = createCircle(
                 adminPublicKey = adminPublicKey,
                 adminEncryptedSeed = adminEncryptedSeed,
                 adminMpin = adminMpin,
                 members = members,
                 contributionAmount = contributionAmountXlm,
                 payoutOrder = payoutOrder,
+                tokenAddress = CIRCLE_ASSET_SAC_ID,
                 cycleDurationSeconds = cycleDurationSeconds
             )
+            if (sorobanRes.isFailure) {
+                sorobanRes = createCircle(
+                    adminPublicKey = adminPublicKey,
+                    adminEncryptedSeed = adminEncryptedSeed,
+                    adminMpin = adminMpin,
+                    members = members,
+                    contributionAmount = contributionAmountXlm,
+                    payoutOrder = payoutOrder,
+                    tokenAddress = NATIVE_SAC_ID,
+                    cycleDurationSeconds = cycleDurationSeconds
+                )
+            }
             if (sorobanRes.isSuccess && lastContractTxHash.isNotBlank()) {
                 return@withContext Result.success(
                     CircleActivationResult(
@@ -541,7 +563,7 @@ object StellarWalletManager {
         members: List<String>,
         contributionAmount: Double,
         payoutOrder: List<String>,
-        tokenAddress: String = NATIVE_SAC_ID,
+        tokenAddress: String = CIRCLE_ASSET_SAC_ID,
         cycleDurationSeconds: Long = 604800 // 7 days
     ): Result<Long> = withContext(Dispatchers.IO) {
         Log.d(TAG, "createCircle started for admin $adminPublicKey")

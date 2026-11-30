@@ -1292,15 +1292,15 @@ fun CreateCircleScreen(navController: NavController) {
                                 OutlinedButton(
                                     onClick = {
                                         if (selectedMembers.size > 1) {
-                                            val shuffled = selectedMembers.shuffled()
+                                            val reversed = selectedMembers.reversed()
                                             selectedMembers.clear()
-                                            selectedMembers.addAll(shuffled)
+                                            selectedMembers.addAll(reversed)
                                             reindexPayoutOrder()
                                         }
-                                        payoutOrderType = "Random Payment Agreed by Participants"
+                                        payoutOrderType = "Predetermined Fixed Rotation"
                                         Toast.makeText(
                                             context,
-                                            "Payout rotation randomized!",
+                                            "Payout rotation order reversed (predetermined fixed order).",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     },
@@ -1310,14 +1310,14 @@ fun CreateCircleScreen(navController: NavController) {
                                     modifier = Modifier.height(34.dp)
                                 ) {
                                     Icon(
-                                        Icons.Filled.Shuffle,
+                                        Icons.Filled.SwapVert,
                                         contentDescription = null,
                                         tint = StitchNavy,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        "Randomize",
+                                        "Reverse Order",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = StitchNavy
@@ -1334,7 +1334,7 @@ fun CreateCircleScreen(navController: NavController) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "Tap arrows to customize order or randomize",
+                                "Tap arrows to assign predetermined fixed payout order",
                                 fontSize = 11.sp,
                                 color = StitchTextSecondary
                             )
@@ -1344,7 +1344,7 @@ fun CreateCircleScreen(navController: NavController) {
                                 border = BorderStroke(1.dp, StitchBorder)
                             ) {
                                 Text(
-                                    if (payoutOrderType.startsWith("Random")) "Randomized" else "Custom Order",
+                                    "Predetermined Order",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = StitchTextPrimary,

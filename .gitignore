@@ -27,3 +27,12 @@ app/build/
 
 # Rust / Cargo build output
 circle_contract/target/
+circle_contract/test_snapshots/
+
+# Temporary installer binaries, archives, and build logs
+rustup-init.exe
+vs_buildtools.exe
+stellar-cli.tar.gz
+stellar-cli-extract/
+build*.log
+build_output*.txt

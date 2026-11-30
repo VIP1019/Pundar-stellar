@@ -550,12 +550,12 @@ object CircleContractRules {
         CircleContractClause(
             code = "d",
             title = "Contribution Schedule",
-            description = "Contributions follow the agreed schedule ($scheduleText) and must be submitted on or before the round due date. Missed payments reduce PUNDAR points and trigger a Circle participation ban."
+            description = "Contributions follow the agreed schedule ($scheduleText) and must be submitted on or before the round due date. Participation history is tracked off-chain as an informational reliability indicator (no financial slashing or collateral penalty)."
         ),
         CircleContractClause(
             code = "e",
             title = "Predetermined Payout Order",
-            description = "The payout rotation ($payoutOrderType) is assigned by the organizer or randomized with participant agreement prior to activation, assigning each member to one specific round."
+            description = "The payout rotation ($payoutOrderType) is established in a predetermined fixed rotating sequence agreed by all participants prior to activation, assigning each member to exactly one specific payout round with no random selection."
         ),
         CircleContractClause(
             code = "f",

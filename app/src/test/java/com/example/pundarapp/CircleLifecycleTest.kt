@@ -302,4 +302,19 @@ class CircleLifecycleTest {
         assertFalse(circle.isCurrentRoundPayoutEligible)
         assertEquals("TX_R1_M2", circle.transactionHistory.first().txHash)
     }
+
+    @Test
+    fun `sow alignment - project-issued testnet asset SAC and deterministic payout rotation are configured`() {
+        assertEquals("PUNDAR", StellarWalletManager.CIRCLE_ASSET_CODE)
+        assertEquals("GCAF5BKYUJGBPVMVOKKKLQMIHSGFGBB2D32L62N2LPRCZWSXJGIH3L57", StellarWalletManager.CIRCLE_ASSET_ISSUER)
+        assertEquals("CBORS4GVXZEHK46DUBRAQX7ZC6URRK6VXOU6JRKRQQN2HYTQYRET6MQD", StellarWalletManager.CIRCLE_ASSET_SAC_ID)
+        assertEquals("CDXTYQK2RGIHTAXEAJPJKFLT63H2G3SDXNHGOHSXFZJQKI77UJSJP2XS", StellarWalletManager.CIRCLE_CONTRACT_ID)
+
+        val circle = sampleProposal()
+        assertEquals("Deterministic Fixed Rotation", circle.payoutOrderType)
+        // Verify no clause contains random selection wording
+        val clauses = com.example.pundarapp.ui.data.CircleContractRules.getClauses()
+        assertEquals(12, clauses.size)
+        assertTrue(clauses.none { it.description.contains("randomized", ignoreCase = true) })
+    }
 }

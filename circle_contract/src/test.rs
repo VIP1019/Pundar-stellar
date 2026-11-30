@@ -441,3 +441,45 @@ fn test_multiple_wallets_contribution_status_is_tracked_per_member() {
     assert_eq!(state.contributions.get(m4.clone()), Some(false));
     assert_eq!(state.pooled_amount, 1_000);
 }
+
+#[test]
+fn test_project_issued_asset_used_for_contributions_and_payouts_isolated_from_native_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let m1 = Address::generate(&env);
+    let m2 = Address::generate(&env);
+
+    // Setup contract and project-issued Testnet asset SAC
+    let (client, project_asset_id, project_asset_client) =
+        setup_env_and_token(&env, &[m1.clone(), m2.clone()]);
+
+    // Setup a separate native/other token SAC to verify it is never touched by Circle contributions/payouts
+    let native_admin = Address::generate(&env);
+    let native_token_id = env.register_stellar_asset_contract_v2(native_admin).address();
+    let native_token_client = TokenClient::new(&env, &native_token_id);
+    let native_admin_client = TokenAdminClient::new(&env, &native_token_id);
+    native_admin_client.mint(&m1, &50_000);
+    native_admin_client.mint(&m2, &50_000);
+
+    let members = Vec::from_array(&env, [m1.clone(), m2.clone()]);
+    let circle_id = client.create_circle(&members, &2_500, &members, &project_asset_id, &3_600);
+
+    let m1_proj_before = project_asset_client.balance(&m1);
+    let m2_proj_before = project_asset_client.balance(&m2);
+
+    // Both members contribute 2,500 of the project-issued asset
+    client.contribute(&circle_id, &m1, &2_500);
+    client.contribute(&circle_id, &m2, &2_500);
+
+    // Native token balances remain completely untouched
+    assert_eq!(native_token_client.balance(&m1), 50_000);
+    assert_eq!(native_token_client.balance(&m2), 50_000);
+
+    // Payout transfers 5,000 of the project-issued asset to m1 (Round 1 recipient)
+    client.request_payout(&circle_id, &m2, &m1, &5_000);
+    assert_eq!(project_asset_client.balance(&m1), m1_proj_before - 2_500 + 5_000);
+    assert_eq!(project_asset_client.balance(&m2), m2_proj_before - 2_500);
+    assert_eq!(native_token_client.balance(&m1), 50_000);
+}
+
