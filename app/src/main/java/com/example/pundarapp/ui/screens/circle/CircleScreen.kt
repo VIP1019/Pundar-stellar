@@ -739,6 +739,20 @@ private fun CircleCard(circle: Circle, index: Int, onClick: () -> Unit) {
         label         = "circleProgress_$index"
     )
 
+    val currentUserId = com.example.pundarapp.data.remote.AuthRepository.getCurrentUserPhone()
+    val currentUserName = com.example.pundarapp.data.remote.AuthRepository.getCurrentUserName()
+    val myMember = circle.findCurrentUserMember(currentUserId, currentUserName)
+    val myMemberIdx = circle.members.indexOfFirst { m ->
+        m.isYou ||
+            (currentUserId.isNotBlank() && m.userId.equals(currentUserId, ignoreCase = true)) ||
+            (currentUserName.isNotBlank() && m.name.equals(currentUserName, ignoreCase = true))
+    }
+    val mySlot = if (myMember != null) {
+        myMember.payoutRound.takeIf { it > 0 } ?: ((myMemberIdx.takeIf { it >= 0 } ?: 0) + 1)
+    } else 0
+    val myExactPayoutDate = if (mySlot > 0) {
+        circle.exactPayoutDateForSlot(mySlot, myMember?.payoutDate.orEmpty())
+    } else ""
     val currentRecipient = circle.currentRoundRecipient
     val declinedMembers = circle.members.filter { it.acceptanceStatus == "DECLINED" }
 
@@ -893,6 +907,110 @@ private fun CircleCard(circle: Circle, index: Int, onClick: () -> Unit) {
             }
 
             Spacer(Modifier.height(12.dp))
+
+            // Your Exact Scheduled Payout Date Callout (for logged-in participant)
+            if (myMember != null && mySlot > 0 && myExactPayoutDate.isNotBlank()) {
+                val myPayoutDone = circle.lifecycleStatus == "COMPLETED" ||
+                    circle.paidRounds.contains(mySlot) ||
+                    myMember.hasReceivedPayout
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF0B1B3D),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                if (myPayoutDone) Icons.Filled.CheckCircle else Icons.Filled.EventAvailable,
+                                contentDescription = null,
+                                tint = Color(0xFF34D399),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    if (myPayoutDone) "YOUR PAYOUT (DISBURSED)" else "YOUR EXACT PAYOUT DATE",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF34D399),
+                                    letterSpacing = 0.5.sp
+                                )
+                                Text(
+                                    "Slot #$mySlot • $myExactPayoutDate",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "${String.format("%,.0f", circle.scheduledPayoutAmount)} ${circle.currency}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF60A5FA),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
+            // Participating Members & Exact Payout Dates Strip
+            if (circle.members.isNotEmpty()) {
+                Text(
+                    "Participating Members & Payout Dates ($totalMembers):",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PundarTheme.colors.textSecondary
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    circle.members.forEachIndexed { mIdx, m ->
+                        val rNum = m.payoutRound.takeIf { it > 0 } ?: (mIdx + 1)
+                        val mDate = circle.exactPayoutDateForSlot(rNum, m.payoutDate)
+                        val isMeChip = m.isYou ||
+                            (currentUserId.isNotBlank() && m.userId.equals(currentUserId, ignoreCase = true)) ||
+                            (currentUserName.isNotBlank() && m.name.equals(currentUserName, ignoreCase = true))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isMeChip) Color(0xFFEFF6FF) else Color(0xFFF8FAFC),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isMeChip) Color(0xFF2563EB) else Color(0xFFE2E8F0)
+                            )
+                        ) {
+                            Text(
+                                text = if (isMeChip) "#$rNum You • $mDate" else "#$rNum ${m.name} • $mDate",
+                                fontSize = 10.sp,
+                                fontWeight = if (isMeChip) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (isMeChip) Color(0xFF1D4ED8) else Color(0xFF334155),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
 
             Box(
                 Modifier.fillMaxWidth()

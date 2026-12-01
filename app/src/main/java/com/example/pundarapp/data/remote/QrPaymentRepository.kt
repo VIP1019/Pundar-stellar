@@ -223,8 +223,10 @@ object QrPaymentRepository {
                 return Result.failure(Exception("Insufficient wallet balance."))
             }
 
-            val reference = onChainTxHash?.take(12)?.uppercase()
+            val fullRefOrHash = onChainTxHash?.takeIf { it.isNotBlank() }
+            val reference = fullRefOrHash?.take(12)?.uppercase()
                 ?: "TXN-${UUID.randomUUID().toString().take(8).uppercase()}"
+            val activityRefId = fullRefOrHash ?: reference
             val now = System.currentTimeMillis()
 
             try {
@@ -361,13 +363,30 @@ object QrPaymentRepository {
                 )
 
                 batch.commit().await()
-                Log.d(TAG, "transferMoney remote success ref=$reference amount=$amount")
+
+                // Record the recipient's incoming HomeActivity ONLY now that payment is actually settled
+                val settledLabel = qrPayload?.billRef?.takeIf { it.isNotBlank() }
+                    ?: notes?.takeIf { it.isNotBlank() }
+                    ?: "QR Payment"
+                val recipientActivity = HomeActivity(
+                    icon = "receive",
+                    title = "Received from $senderName",
+                    subtitle = "$settledLabel (${String.format(java.util.Locale.US, "%,.4f", amountXlm)} XLM)",
+                    amount = "+₱${String.format(java.util.Locale.US, "%,.2f", amount)}",
+                    isPositive = true,
+                    module = if (qrPayload?.type == QrPayload.TYPE_GROUP_BILL_JOIN || qrPayload?.type == QrPayload.TYPE_BILL_PAYMENT) "Pay" else "Wallet",
+                    timestamp = now,
+                    referenceId = activityRefId
+                )
+                runCatching { HomeRepository.createActivity(recipient.userId, recipientActivity) }
+
+                Log.d(TAG, "transferMoney remote success ref=$activityRefId amount=$amount")
             } catch (remoteErr: Exception) {
                 Log.w(TAG, "Remote Firestore sync failed, continuing locally: ${remoteErr.message}")
             }
 
-            Log.d(TAG, "transferMoney success ref=$reference amount=$amount")
-            Result.success(reference)
+            Log.d(TAG, "transferMoney success ref=$activityRefId amount=$amount")
+            Result.success(activityRefId)
         } catch (e: Exception) {
             Log.e(TAG, "transferMoney failed", e)
             Result.failure(e)

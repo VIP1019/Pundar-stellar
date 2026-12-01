@@ -1,10 +1,15 @@
 package com.example.pundarapp.ui.screens.home
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,7 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.*
@@ -49,6 +56,13 @@ fun ReceiptDialog(
     val timeStr = sdfTime.format(Date(activity.timestamp))
     val fullDateStr = sdfFull.format(Date(activity.timestamp))
     val userName = AuthRepository.getCurrentUserName().ifBlank { "PUNDAR User" }
+    val isStellarTx = activity.referenceId.length == 64 &&
+        activity.referenceId.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+    val refDisplay = when {
+        isStellarTx -> "${activity.referenceId.take(10)}...${activity.referenceId.takeLast(8)}"
+        activity.referenceId.isNotBlank() -> activity.referenceId
+        else -> "TX-${activity.timestamp.toString().takeLast(8)}"
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -135,7 +149,7 @@ fun ReceiptDialog(
 
                 // Heading
                 Text(
-                    "Payment Sent Successfully!",
+                    if (activity.isPositive) "Funds Credited Successfully!" else "Payment Sent Successfully!",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color(0xFF0F172A),
@@ -208,7 +222,7 @@ fun ReceiptDialog(
                                 )
                             }
                             Text(
-                                "Ref: ${activity.referenceId.ifBlank { "BLNGY-MKT-99210" }}",
+                                "Ref: $refDisplay",
                                 fontSize = 11.sp,
                                 color = Color(0xFF64748B)
                             )
@@ -220,7 +234,7 @@ fun ReceiptDialog(
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                "✓ QR Ph",
+                                if (isStellarTx) "✓ Stellar Testnet" else "✓ Verified",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF15803D)
@@ -231,7 +245,7 @@ fun ReceiptDialog(
 
                 Spacer(Modifier.height(10.dp))
 
-                // ── STACKED CARD 2: Group Settlement details ────
+                // ── STACKED CARD 2: Network / Module Settlement details ────
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -261,40 +275,59 @@ fun ReceiptDialog(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Group Bill Settlement",
+                                if (isStellarTx) "Stellar Testnet Ledger Settlement" else "PUNDAR ${activity.module} Activity",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF0F172A)
                             )
                             Text(
-                                "2/3 Friends notified via PUNDAR Pay",
+                                activity.subtitle.ifBlank { "Verified via Horizon Testnet" },
                                 fontSize = 12.sp,
                                 color = Color(0xFF64748B)
                             )
                         }
+                    }
+                }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                            listOf("MP", "AK", "..").forEach { init ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF2563EB))
-                                        .border(1.5.dp, Color.White, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(init, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                }
-                            }
+                if (isStellarTx) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Stellar Testnet Tx Hash", activity.referenceId))
+                                Toast.makeText(context, "Tx hash copied", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Copy Hash", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val url = "https://stellar.expert/explorer/testnet/tx/${activity.referenceId}"
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Filled.OpenInNew, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Stellar Expert", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(20.dp))
 
                 // Bottom Ref Info
                 Text(
-                    "Ref No. ${activity.referenceId.ifBlank { "001318387" }}",
+                    if (isStellarTx) "Tx Hash: $refDisplay" else "Ref No. $refDisplay",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF0F172A)

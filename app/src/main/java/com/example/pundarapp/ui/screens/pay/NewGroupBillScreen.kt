@@ -303,7 +303,7 @@ fun NewGroupBillScreen(navController: NavController) {
                             id = finalBillId,
                             name = formattedBillName,
                             totalAmount = totalInPhp,
-                            memberCount = computedMembers.size.coerceAtLeast(2),
+                            memberCount = computedMembers.size.coerceAtLeast(1),
                             status = BillStatus.SETTLED,
                             date = "Today",
                             yourShare = yourSharePhp,
@@ -320,7 +320,10 @@ fun NewGroupBillScreen(navController: NavController) {
                         val activity = HomeActivity(
                             icon = "send",
                             title = formattedBillName,
-                            subtitle = "Paid to $merchantName • Split settled",
+                            subtitle = if (computedMembers.size > 1)
+                                "Paid to $merchantName • Split settled (${computedMembers.size} splitting)"
+                            else
+                                "Paid to $merchantName • Direct payment settled",
                             amount = "-₱${String.format(Locale.US, "%,.2f", yourSharePhp)}",
                             isPositive = false,
                             module = "Pay",
@@ -456,32 +459,22 @@ fun NewGroupBillScreen(navController: NavController) {
                                     }
                                 }
                                 recipientVerified = true
-                                // Automatically include the verified recipient in selectedMembers
-                                val parts = name.trim().split(" ").filter { it.isNotBlank() }
-                                val initials = when {
-                                    parts.size >= 2 -> (parts.first().take(1) + parts.last().take(1)).uppercase()
-                                    parts.size == 1 -> parts[0].take(2).uppercase()
-                                    else -> "PU"
-                                }
-                                val candidateUsername = if (ref.startsWith("@")) ref else "@$ref"
-                                if (selectedMembers.none {
-                                        it.name.equals(name, ignoreCase = true) ||
-                                            (ref.isNotBlank() && it.username.equals(candidateUsername, ignoreCase = true))
-                                    }
-                                ) {
-                                    selectedMembers.add(
-                                        BillMember(
-                                            name = name,
-                                            username = candidateUsername,
-                                            initials = initials,
-                                            amount = scannedAmount ?: 0.0,
-                                            avatarColor = 0xFF2563EB
+                                // Merchant is the PAYEE receiving the funds — NEVER include the merchant in splitting the bill!
+                                val merchantHandle = if (ref.startsWith("@")) ref else "@$ref"
+                                selectedMembers.removeAll { m ->
+                                    val isCreator = m.name.equals(creatorName, ignoreCase = true) ||
+                                        m.username.equals(creatorUsername, ignoreCase = true) ||
+                                        m.name == "You"
+                                    !isCreator && (
+                                        m.name.equals(name, ignoreCase = true) ||
+                                            (ref.isNotBlank() && m.username.equals(merchantHandle, ignoreCase = true))
                                         )
-                                    )
                                 }
+                                itemizedAmounts.remove(name)
+
                                 val targetTotal = scannedTotal?.takeIf { it > 0.0 }
                                     ?: if (scannedAmount != null && scannedAmount > 0.0) {
-                                        scannedAmount * (scannedCount?.coerceAtLeast(2) ?: selectedMembers.size.coerceAtLeast(2))
+                                        if (scannedCount != null && scannedCount > 1) scannedAmount * scannedCount else scannedAmount
                                     } else null
                                 if (targetTotal != null && targetTotal > 0.0) {
                                     totalAmountInput = if (targetTotal % 1.0 == 0.0) {
@@ -496,28 +489,18 @@ fun NewGroupBillScreen(navController: NavController) {
                                 merchantRef = user.phone
                                 merchantAddress = user.stellarPublicKey?.takeIf { it.isNotBlank() } ?: "${user.phone}*pundar.site"
                                 recipientVerified = true
-                                val parts = user.name.trim().split(" ").filter { it.isNotBlank() }
-                                val initials = when {
-                                    parts.size >= 2 -> (parts.first().take(1) + parts.last().take(1)).uppercase()
-                                    parts.size == 1 -> parts[0].take(2).uppercase()
-                                    else -> "PU"
-                                }
-                                val candidateUsername = "@${user.phone}"
-                                if (selectedMembers.none {
-                                        it.name.equals(user.name, ignoreCase = true) ||
-                                            it.username.equals(candidateUsername, ignoreCase = true)
-                                    }
-                                ) {
-                                    selectedMembers.add(
-                                        BillMember(
-                                            name = user.name,
-                                            username = candidateUsername,
-                                            initials = initials,
-                                            amount = 0.0,
-                                            avatarColor = 0xFF2563EB
+                                // Merchant is the PAYEE receiving the funds — NEVER include the merchant in splitting the bill!
+                                val merchantHandle = "@${user.phone}"
+                                selectedMembers.removeAll { m ->
+                                    val isCreator = m.name.equals(creatorName, ignoreCase = true) ||
+                                        m.username.equals(creatorUsername, ignoreCase = true) ||
+                                        m.name == "You"
+                                    !isCreator && (
+                                        m.name.equals(user.name, ignoreCase = true) ||
+                                            m.username.equals(merchantHandle, ignoreCase = true)
                                         )
-                                    )
                                 }
+                                itemizedAmounts.remove(user.name)
                                 currentStep = 2
                             },
                             onNext = { currentStep = 2 }
@@ -540,7 +523,10 @@ fun NewGroupBillScreen(navController: NavController) {
                             selectedMembers = selectedMembers,
                             onOpenGenerateQr = { showGenerateGroupQrDialog = true },
                             onAddMember = { member ->
-                                if (selectedMembers.none {
+                                val merchantHandle = if (merchantRef.startsWith("@")) merchantRef else "@$merchantRef"
+                                val isMerchant = (merchantName.isNotBlank() && member.name.equals(merchantName, ignoreCase = true)) ||
+                                    (merchantRef.isNotBlank() && member.username.equals(merchantHandle, ignoreCase = true))
+                                if (!isMerchant && selectedMembers.none {
                                         it.name.equals(member.name, ignoreCase = true) ||
                                             (member.username.isNotBlank() && it.username.equals(member.username, ignoreCase = true))
                                     }
@@ -1527,6 +1513,7 @@ private fun Step2AmountAndBillSplit(
             val user = AuthRepository.findRegisteredUser(query)
             isAddingFriend = false
             val myPhone = AuthRepository.getCurrentUserPhone()
+            val cleanMerchantPhone = merchantRef.removePrefix("@").trim()
             when {
                 user == null -> addFriendError = "No registered PUNDAR account found for this number."
                 user.id == AuthRepository.currentUserState.value?.id ||
@@ -1534,6 +1521,10 @@ private fun Step2AmountAndBillSplit(
                     user.name.equals(creatorName, ignoreCase = true) ||
                     "@${user.phone}".equals(creatorUsername, ignoreCase = true) ->
                     addFriendError = "You're already included in this split."
+                (merchantName.isNotBlank() && user.name.equals(merchantName, ignoreCase = true)) ||
+                    (cleanMerchantPhone.isNotBlank() && user.phone.equals(cleanMerchantPhone, ignoreCase = true)) ||
+                    (!user.stellarPublicKey.isNullOrBlank() && user.stellarPublicKey.equals(merchantAddress, ignoreCase = true)) ->
+                    addFriendError = "${user.name} is the merchant receiving this payment and cannot be included in splitting the bill."
                 selectedMembers.any {
                     it.name.equals(user.name, ignoreCase = true) ||
                         it.username.equals("@${user.phone}", ignoreCase = true)
@@ -1653,22 +1644,42 @@ private fun Step2AmountAndBillSplit(
                     Spacer(Modifier.width(12.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
+                        val shortMerchantAddr = if (merchantAddress.length >= 16) {
+                            "${merchantAddress.take(8)}…${merchantAddress.takeLast(6)}"
+                        } else merchantAddress
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 merchantName,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF0F172A)
+                                color = Color(0xFF0F172A),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.width(6.dp))
                             Text("★ 4.9", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFD97706))
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "$merchantRef • $merchantAddress",
-                            fontSize = 12.sp,
-                            color = Color(0xFF475569)
+                            "$merchantRef • $shortMerchantAddr",
+                            fontSize = 11.sp,
+                            color = Color(0xFF475569),
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
+                        Spacer(Modifier.height(4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFFE0E7FF)
+                        ) {
+                            Text(
+                                "MERCHANT PAYEE • NOT IN BILL SPLIT",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF1E3A8A),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
 
                     Box(
@@ -2006,7 +2017,7 @@ private fun Step2AmountAndBillSplit(
                     color = Color(0xFF0F172A)
                 )
                 Text(
-                    "Note: You (the creator) are excluded from the joining count, but included in splitting the bill (+1).",
+                    "Merchant (${merchantName.ifBlank { "Payee" }}) receives the payment and is NOT included in splitting the bill. Only You + invited friends split the bill.",
                     fontSize = 11.sp,
                     color = Color(0xFF2563EB),
                     fontWeight = FontWeight.Medium
@@ -2542,10 +2553,14 @@ private fun Step4ConfirmSend(
                     HorizontalDivider(color = Color(0xFFF1F5F9))
                     Spacer(Modifier.height(16.dp))
 
-                    ConfirmDetailRow("Merchant / Recipient", merchantName)
+                    ConfirmDetailRow("Merchant / Recipient", "$merchantName (Payee)")
                     ConfirmDetailRow("Merchant Ref", merchantRef)
-                    ConfirmDetailRow("Expense Name", expenseName)
-                    ConfirmDetailRow("Group Participants", "${members.size} Members")
+                    ConfirmDetailRow("Expense Name", expenseName.ifBlank { "Merchant Payment" })
+                    ConfirmDetailRow(
+                        "Splitting Participants",
+                        if (members.size == 1) "1 Person (You only • Merchant excluded)"
+                        else "${members.size} People (Merchant excluded)"
+                    )
                     ConfirmDetailRow("Your Portion", "₱${String.format("%,.2f", yourSharePhp)}")
                     ConfirmDetailRow("You Pay (XLM)", "${String.format(Locale.US, "%.4f", yourShareXlm)} XLM")
                     ConfirmDetailRow("Payment Rail", "Stellar Testnet / PUNDAR Pay")
@@ -2754,9 +2769,22 @@ private fun Step5InvoiceReceipt(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Group Bill Settlement", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-                        val count = (members.size - 1).coerceAtLeast(1)
-                        Text("$count/${members.size} Friends notified via PUNDAR Pay", fontSize = 12.sp, color = Color(0xFF64748B))
+                        if (members.size > 1) {
+                            val friendCount = members.size - 1
+                            Text("Group Bill Settlement", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                            Text(
+                                "$friendCount ${if (friendCount == 1) "Friend" else "Friends"} splitting with You (Merchant excluded)",
+                                fontSize = 12.sp,
+                                color = Color(0xFF64748B)
+                            )
+                        } else {
+                            Text("Direct Merchant Payment", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                            Text(
+                                "Paid in full by You to $merchantName",
+                                fontSize = 12.sp,
+                                color = Color(0xFF64748B)
+                            )
+                        }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
@@ -3307,22 +3335,10 @@ private fun GenerateGroupQrModalDialog(
                                     members = membersList
                                 )
                                 AppState.addBill(createdBill, recordActivity = false)
+                                // Do NOT create a HomeActivity while the bill is still PENDING —
+                                // transactions are recorded only once actually paid/settled.
                                 AppState.homeActivities.removeAll { it.referenceId == activeBillId }
-                                val activity = HomeActivity(
-                                    icon = "payment",
-                                    title = effectiveTitle,
-                                    subtitle = "Pending • $peopleJoiningCount joining + You ($totalSplitCount splitting)",
-                                    amount = "₱ ${String.format(Locale.US, "%,.2f", settledAmount)}",
-                                    isPositive = false,
-                                    module = "Pay",
-                                    referenceId = activeBillId
-                                )
-                                AppState.addHomeActivity(activity)
                                 scope.launch {
-                                    val uid = AuthRepository.getCurrentUserId() ?: currentPhone
-                                    if (uid.isNotBlank()) {
-                                        HomeRepository.createActivity(uid, activity)
-                                    }
                                     AppState.requestHomeRefresh()
                                 }
                                 isQrGenerated = true

@@ -95,4 +95,27 @@ class PayStellarClientTest {
         )
         Unit
     }
+
+    @Test
+    fun isValidStellarPublicKey_acceptsValidGAddressAndRejectsInvalid() {
+        assertTrue(PayStellarClient.isValidStellarPublicKey("GCAF5BKYUJGBPVMVOKKKLQMIHSGFGBB2D32L62N2LPRCZWSXJGIH3L57"))
+        assertTrue(PayStellarClient.isValidStellarPublicKey("GB64TCR2FT7E5PW7B4TCVAXNPGMBX7R4KSPVOGZR3D4VQG5L4FPENV4O"))
+        assertFalse(PayStellarClient.isValidStellarPublicKey("09171234567"))
+        assertFalse(PayStellarClient.isValidStellarPublicKey("GSHORTKEY"))
+        assertFalse(PayStellarClient.isValidStellarPublicKey(""))
+    }
+
+    @Test
+    fun truncateMemoUtf8_neverExceeds28BytesEvenWithMultiByteCharacters() {
+        val longAscii = "Dinner split with friends in Manila tonight 2026"
+        val truncatedAscii = PayStellarClient.truncateMemoUtf8(longAscii, 28)
+        assertTrue(truncatedAscii.encodeToByteArray().size <= 28)
+        assertEquals(28, truncatedAscii.length)
+
+        // Peso symbol '₱' is 3 UTF-8 bytes; ensure truncation never splits a multi-byte char or exceeds 28 bytes
+        val multiByte = "₱₱₱₱₱₱₱₱₱₱" // 30 bytes
+        val truncatedMulti = PayStellarClient.truncateMemoUtf8(multiByte, 28)
+        assertTrue(truncatedMulti.encodeToByteArray().size <= 28)
+        assertEquals("₱₱₱₱₱₱₱₱₱", truncatedMulti) // 9 * 3 = 27 bytes
+    }
 }

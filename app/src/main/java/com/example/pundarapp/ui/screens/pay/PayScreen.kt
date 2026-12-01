@@ -43,10 +43,18 @@ fun PayScreen(navController: NavController) {
         AppState.reconcileSettledBillsFromActivities(AppState.homeActivities.toList())
         AppState.refreshBills()
     }
-    val bills         = AppState.bills.distinctBy { it.id }
+    val bills = AppState.bills
+        .distinctBy { it.id }
+        .filterNot { b ->
+            // Exclude legacy Receive-QR single-payer requests that are not actual payable bills
+            b.status != BillStatus.SETTLED &&
+                (b.members.any { it.name == "Payer" } ||
+                    (b.memberCount <= 1 && b.members.any { it.name.startsWith("You (") }))
+        }
     val settledCount  = bills.count { it.status == BillStatus.SETTLED }
     val pendingCount  = bills.count { it.status == BillStatus.PENDING || it.status == BillStatus.PARTIAL }
-    val monthTotal    = bills.sumOf { it.yourShare }
+    // Monthly Group Spend ONLY counts PAID (SETTLED) bills — never pending/unpaid bills
+    val monthTotal    = bills.filter { it.status == BillStatus.SETTLED }.sumOf { it.yourShare }
     var billFilter by remember { mutableStateOf("ALL") }
     var billSort by remember { mutableStateOf("HIGH") }
     val filteredBills = bills

@@ -68,6 +68,15 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
     val members = fullCircle?.members ?: emptyList()
     val participantCount = if (members.isNotEmpty()) members.size else invite.maxMembers.coerceAtLeast(1)
     val scheduledPayoutAmount = fixedContribution * participantCount
+    val currentUserPhone = AuthRepository.getCurrentUserPhone()
+    val currentUserName = AuthRepository.getCurrentUserName()
+    val myInviteMember = fullCircle?.findCurrentUserMember(currentUserPhone, currentUserName)
+    val myInviteSlot = if (myInviteMember != null) {
+        myInviteMember.payoutRound.takeIf { it > 0 } ?: (members.indexOf(myInviteMember) + 1).coerceAtLeast(1)
+    } else 0
+    val myInviteExactDate = if (fullCircle != null && myInviteSlot > 0) {
+        fullCircle!!.exactPayoutDateForSlot(myInviteSlot, myInviteMember?.payoutDate.orEmpty())
+    } else ""
 
     val requiredXlm = if (currency.equals("PHP", ignoreCase = true)) {
         AppState.phpToXlm(fixedContribution)
@@ -173,6 +182,14 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
                                     Text("• Fixed Contribution: ${String.format(Locale.US, "%,.2f", fixedContribution)} $currency / round", fontSize = 12.sp, color = Color(0xFF0F172A))
                                     Text("• Schedule: $scheduleText", fontSize = 12.sp, color = Color(0xFF0F172A))
                                     Text("• Total Participants: $participantCount Verified Members", fontSize = 12.sp, color = Color(0xFF0F172A))
+                                    if (myInviteSlot > 0 && myInviteExactDate.isNotBlank()) {
+                                        Text(
+                                            "• Your Exact Payout Date: Slot #$myInviteSlot on $myInviteExactDate",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF065F46)
+                                        )
+                                    }
                                     Text("• Scheduled Payout / Round: ${String.format(Locale.US, "%,.2f", scheduledPayoutAmount)} $currency", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1D4ED8))
                                 }
                             }
@@ -473,6 +490,83 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
                 }
             }
 
+            // Your Exact Scheduled Payout Card (For Invited Participant)
+            if (myInviteSlot > 0 && myInviteExactDate.isNotBlank()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF0B1B3D),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.EventAvailable, null, tint = Color(0xFF34D399), modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "YOUR SCHEDULED PAYOUT DATE",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF34D399)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.White.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        "SLOT #$myInviteSlot OF $participantCount",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        myInviteExactDate,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        "Schedule: $scheduleText",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFCBD5E1)
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        "${String.format(Locale.US, "%,.2f", scheduledPayoutAmount)} $currency",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF60A5FA)
+                                    )
+                                    Text(
+                                        "Your Payout Pot",
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Complete Circle Terms Card
             item {
                 PundarCard {
@@ -486,6 +580,13 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
                     InviteTermRow("Fixed Contribution / Member", "${String.format(Locale.US, "%,.2f", fixedContribution)} $currency")
                     InviteTermRow("Contribution Schedule", scheduleText)
                     InviteTermRow("Total Participants", "$participantCount Verified Members")
+                    if (fullCircle != null && fullCircle!!.cycleStartDate.isNotBlank()) {
+                        val endDisplay = fullCircle!!.exactPayoutDateForSlot(participantCount, fullCircle!!.cycleEndDate)
+                        InviteTermRow("Contract Period", "${fullCircle!!.cycleStartDate} – $endDisplay")
+                    }
+                    if (myInviteSlot > 0 && myInviteExactDate.isNotBlank()) {
+                        InviteTermRow("Your Exact Payout Date", "Slot #$myInviteSlot • $myInviteExactDate", highlight = true)
+                    }
                     InviteTermRow("Terms Version", "v$termsVersion")
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = PundarDivider)
                     InviteTermRow(
@@ -499,7 +600,7 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
             // Full Rotating Payout Order & Member Consent
             item {
                 Text(
-                    "Rotating Payout Order & Member Consent",
+                    "Members & Rotating Payout Dates",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = PundarTheme.colors.textPrimary
@@ -509,7 +610,11 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
             if (members.isNotEmpty()) {
                 itemsIndexed(members) { idx, m ->
                     val roundNum = m.payoutRound.takeIf { it > 0 } ?: (idx + 1)
-                    val isMe = m.isYou || m.userId == AuthRepository.getCurrentUserPhone()
+                    val memberExactDate = fullCircle?.exactPayoutDateForSlot(roundNum, m.payoutDate)
+                        ?: m.payoutDate.ifBlank { "Round $roundNum" }
+                    val isMe = m.isYou ||
+                        (currentUserPhone.isNotBlank() && m.userId.equals(currentUserPhone, ignoreCase = true)) ||
+                        (currentUserName.isNotBlank() && m.name.equals(currentUserName, ignoreCase = true))
                     val statusColor = when (m.acceptanceStatus) {
                         "ACCEPTED" -> Color(0xFF059669)
                         "DECLINED" -> Color(0xFFDC2626)
@@ -522,7 +627,7 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
                             if (isMe) 1.5.dp else 1.dp,
                             if (isMe) PundarTheme.colors.brandPrimary else PundarTheme.colors.borderPrimary
                         ),
-                        color = PundarTheme.colors.surfacePrimary
+                        color = if (isMe) PundarBlueSubtle.copy(alpha = 0.45f) else PundarTheme.colors.surfacePrimary
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -547,7 +652,13 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
                                         color = PundarTheme.colors.textPrimary
                                     )
                                     Text(
-                                        "Slot $roundNum Recipient · ${String.format(Locale.US, "%,.2f", scheduledPayoutAmount)} $currency",
+                                        if (isMe) "Your Payout Date: $memberExactDate" else "Payout Date: $memberExactDate",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isMe) PundarTheme.colors.brandPrimary else Color(0xFF0B2447)
+                                    )
+                                    Text(
+                                        "Slot #$roundNum Recipient · ${String.format(Locale.US, "%,.2f", scheduledPayoutAmount)} $currency",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = PundarTheme.colors.textSecondary
                                     )

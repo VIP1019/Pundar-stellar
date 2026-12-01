@@ -123,6 +123,7 @@ fun HomeScreen(navController: NavController) {
     val filteredActivities = remember(AppState.homeActivities.toList(), searchQuery) {
         val uniqueActivities = mutableListOf<HomeActivity>()
         for (act in AppState.homeActivities) {
+            if (act.subtitle.trim().startsWith("Pending", ignoreCase = true)) continue
             val normAmt = act.amount.replace(" ", "")
             val isDup = uniqueActivities.any { existing ->
                 (act.referenceId.isNotBlank() && existing.referenceId == act.referenceId) ||
@@ -297,11 +298,24 @@ fun HomeScreen(navController: NavController) {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                // Pill Badge: • Available Balance • Stellar Live
+                                // Pill Badge: • Available Balance • Stellar Testnet
+                                val homeContext = LocalContext.current
+                                val myStellarKey = session?.stellarPublicKey
+                                    ?: AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(Color(0xFF1E2E5C))
+                                        .clickable {
+                                            scope.launch {
+                                                refreshData()
+                                                android.widget.Toast.makeText(
+                                                    homeContext,
+                                                    "Synced live balance from Stellar Testnet",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 5.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -313,10 +327,17 @@ fun HomeScreen(navController: NavController) {
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            "Available Balance • Stellar Live",
+                                            "Available Balance • Stellar Testnet",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = Color(0xFFCBD5E1)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(
+                                            Icons.Filled.Refresh,
+                                            contentDescription = "Sync Stellar Testnet",
+                                            tint = Color(0xFF93C5FD),
+                                            modifier = Modifier.size(12.dp)
                                         )
                                     }
                                 }
@@ -376,6 +397,79 @@ fun HomeScreen(navController: NavController) {
                                         fontSize = 11.sp,
                                         color = Color(0xFFE2E8F0)
                                     )
+                                }
+
+                                if (myStellarKey.length == 56) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Surface(
+                                            onClick = {
+                                                val cm = homeContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Stellar Testnet Address", myStellarKey))
+                                                android.widget.Toast.makeText(
+                                                    homeContext,
+                                                    "Stellar Testnet wallet copied",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            },
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = Color(0xFF1E2E5C).copy(alpha = 0.85f),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.ContentCopy,
+                                                    contentDescription = "Copy Stellar Address",
+                                                    tint = Color(0xFF93C5FD),
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    "${myStellarKey.take(6)}...${myStellarKey.takeLast(6)}",
+                                                    fontSize = 10.sp,
+                                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color(0xFFDBEAFE)
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                val url = "https://stellar.expert/explorer/testnet/account/$myStellarKey"
+                                                homeContext.startActivity(
+                                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = Color(0xFF1E2E5C).copy(alpha = 0.85f),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.OpenInNew,
+                                                    contentDescription = "View on Stellar Expert",
+                                                    tint = Color(0xFF34D399),
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    "Explorer",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF34D399)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -506,6 +600,10 @@ fun HomeScreen(navController: NavController) {
                     val pendingBills = remember(AppState.bills.toList()) {
                         AppState.bills
                             .filter { it.status != BillStatus.SETTLED }
+                            .filterNot { b ->
+                                b.members.any { it.name == "Payer" } ||
+                                    (b.memberCount <= 1 && b.members.any { it.name.startsWith("You (") })
+                            }
                             .distinctBy { it.id }
                     }
                     Column(
@@ -944,6 +1042,18 @@ private fun ActivityRow(
                     fontSize = if (category != null) 11.sp else 12.sp,
                     color = Color(0xFF64748B)
                 )
+                val isStellarHash = activity.referenceId.length == 64 &&
+                    activity.referenceId.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+                if (isStellarHash) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "Stellar Testnet Tx • ${activity.referenceId.take(8)}...${activity.referenceId.takeLast(6)}",
+                        fontSize = 10.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF2563EB)
+                    )
+                }
             }
             Text(
                 if (isHidden) "₱ •••••" else activity.amount,

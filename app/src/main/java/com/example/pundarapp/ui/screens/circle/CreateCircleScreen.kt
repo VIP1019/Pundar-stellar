@@ -81,9 +81,10 @@ fun CreateCircleScreen(navController: NavController) {
 
     var circleName by remember { mutableStateOf("") }
     var contributionAmount by remember { mutableStateOf("1000") }
-    var selectedFrequency by remember { mutableStateOf("Bi-weekly") } // "Bi-weekly" or "Monthly"
+    var selectedFrequency by remember { mutableStateOf("Bi-weekly") } // "Bi-weekly", "Monthly", or "Custom"
+    var customDaysInput by remember { mutableStateOf("10") }
     var selectedCurrency by remember { mutableStateOf("PHP") }
-    var payoutOrderType by remember { mutableStateOf("Custom Order") }
+    var payoutOrderType by remember { mutableStateOf("Predetermined Fixed Rotation") }
     var targetCapacity by remember { mutableIntStateOf(2) }
 
     var showContractClausesDialog by remember { mutableStateOf(false) }
@@ -134,26 +135,43 @@ fun CreateCircleScreen(navController: NavController) {
         }
     }
 
-    fun computeRoundDate(roundNumber: Int, frequency: String): String {
-        val formatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-        val today = LocalDate.now()
-        val targetDate = if (frequency == "Bi-weekly") {
-            today.plusWeeks((roundNumber * 2).toLong())
-        } else {
-            today.plusMonths(roundNumber.toLong())
+    // Contract & Payout Calendar Dates (Exact per participating member count & release interval)
+    val todayDate = remember { LocalDate.now() }
+    var contractStartDate by remember { mutableStateOf(todayDate) }
+    var firstPayoutDate by remember { mutableStateOf(todayDate.plusDays(14)) }
+    var contractEndDate by remember { mutableStateOf(todayDate.plusDays(28)) }
+    var activeDatePickerTarget by remember { mutableStateOf<String?>(null) } // "START", "FIRST_PAYOUT", "END"
+
+    val customCycleDays = (customDaysInput.toIntOrNull() ?: 10).coerceIn(1, 365)
+    // Exact participating member count (minimum 2 required to activate a Circle; exact N once >= 2 members added)
+    val exactParticipantCount = maxOf(selectedMembers.size, 2)
+
+    fun computeRoundLocalDate(roundNumber: Int): LocalDate {
+        val r = roundNumber.coerceAtLeast(1).toLong()
+        return when (selectedFrequency) {
+            "Bi-weekly" -> contractStartDate.plusDays(14L * r)
+            "Monthly" -> contractStartDate.plusMonths(r)
+            else -> contractStartDate.plusDays(customCycleDays.toLong() * r)
         }
-        return targetDate.format(formatter)
     }
 
-    fun reindexPayoutOrder() {
-        val count = selectedMembers.size.coerceAtLeast(1)
-        val share = 100 / count
+    fun computeRoundDate(roundNumber: Int, frequency: String = selectedFrequency): String {
+        val formatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+        return computeRoundLocalDate(roundNumber).format(formatter)
+    }
+
+    fun syncExactScheduleDates() {
+        val count = maxOf(selectedMembers.size, 2)
+        firstPayoutDate = computeRoundLocalDate(1)
+        contractEndDate = computeRoundLocalDate(count)
+        val memberSize = selectedMembers.size.coerceAtLeast(1)
+        val share = 100 / memberSize
         for (i in selectedMembers.indices) {
             val roundNum = i + 1
             selectedMembers[i] = selectedMembers[i].copy(
                 payoutRound = roundNum,
                 sharePercent = share,
-                payoutDate = computeRoundDate(roundNum, selectedFrequency)
+                payoutDate = computeRoundDate(roundNum)
             )
         }
         if (selectedMembers.size > targetCapacity) {
@@ -161,8 +179,12 @@ fun CreateCircleScreen(navController: NavController) {
         }
     }
 
-    LaunchedEffect(selectedFrequency) {
-        reindexPayoutOrder()
+    fun reindexPayoutOrder() {
+        syncExactScheduleDates()
+    }
+
+    LaunchedEffect(selectedFrequency, customCycleDays, contractStartDate, selectedMembers.size) {
+        syncExactScheduleDates()
     }
 
     LaunchedEffect(Unit) {
@@ -173,14 +195,17 @@ fun CreateCircleScreen(navController: NavController) {
     val fixedContribution = contributionAmount.toDoubleOrNull() ?: 0.0
     val effectiveMemberCount = selectedMembers.size.coerceAtLeast(1)
     val displaySlotCount = maxOf(targetCapacity, selectedMembers.size).coerceAtLeast(2)
-    val potPerRound = fixedContribution * maxOf(selectedMembers.size, 2)
-    val totalCirclePool = potPerRound * maxOf(selectedMembers.size, 2)
-    val scheduleText = if (selectedFrequency == "Bi-weekly") "Bi-weekly (15th & 30th)" else "Monthly (End of month)"
-    val durationLabel = if (selectedFrequency == "Bi-weekly") {
-        val months = (maxOf(selectedMembers.size, 2) + 1) / 2
-        "$months Months (${maxOf(selectedMembers.size, 2)} rounds)"
-    } else {
-        "${maxOf(selectedMembers.size, 2)} Months (${maxOf(selectedMembers.size, 2)} rounds)"
+    val potPerRound = fixedContribution * exactParticipantCount
+    val totalCirclePool = potPerRound * exactParticipantCount
+    val scheduleText = when (selectedFrequency) {
+        "Bi-weekly" -> "Bi-weekly (Every 14 Days)"
+        "Monthly" -> "Monthly (Every 1 Month)"
+        else -> "Every $customCycleDays ${if (customCycleDays == 1) "Day" else "Days"}"
+    }
+    val durationLabel = when (selectedFrequency) {
+        "Bi-weekly" -> "${14 * exactParticipantCount} Days ($exactParticipantCount rounds · Bi-weekly)"
+        "Monthly" -> "$exactParticipantCount Months ($exactParticipantCount rounds · Monthly)"
+        else -> "${customCycleDays * exactParticipantCount} Days ($exactParticipantCount rounds · Every $customCycleDays d)"
     }
 
     // Strict Minimum Balance Calculation
@@ -280,9 +305,18 @@ fun CreateCircleScreen(navController: NavController) {
         scope.launch {
             try {
                 val proposalId = "circle_prop_${System.currentTimeMillis()}"
-                val freqVal = if (selectedFrequency == "Bi-weekly") 2 else 1
-                val freqUnit = if (selectedFrequency == "Bi-weekly") "Weeks" else "Months"
+                val freqVal = when (selectedFrequency) {
+                    "Bi-weekly" -> 14
+                    "Monthly" -> 1
+                    else -> customCycleDays
+                }
+                val freqUnit = if (selectedFrequency == "Monthly") "Months" else "Days"
                 val finalPayoutPerRound = fixedContribution * selectedMembers.size
+                val finalEndDate = when (selectedFrequency) {
+                    "Bi-weekly" -> contractStartDate.plusDays(14L * selectedMembers.size)
+                    "Monthly" -> contractStartDate.plusMonths(selectedMembers.size.toLong())
+                    else -> contractStartDate.plusDays(customCycleDays.toLong() * selectedMembers.size)
+                }
 
                 val configuredMembers = selectedMembers.mapIndexed { idx, m ->
                     val roundNum = idx + 1
@@ -310,6 +344,12 @@ fun CreateCircleScreen(navController: NavController) {
                     status = "AWAITING_MEMBER_CONSENT"
                 )
 
+                val dateFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+                val zone = java.time.ZoneId.systemDefault()
+                val startMillis = contractStartDate.atStartOfDay(zone).toInstant().toEpochMilli()
+                val firstPayoutMillis = firstPayoutDate.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
+                val endMillis = finalEndDate.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
+
                 val newCircle = Circle(
                     id = proposalId,
                     name = circleName.trim(),
@@ -326,6 +366,11 @@ fun CreateCircleScreen(navController: NavController) {
                     payoutFrequencyValue = freqVal,
                     payoutFrequencyUnit = freqUnit,
                     maxMembers = configuredMembers.size,
+                    cycleStartDate = contractStartDate.format(dateFmt),
+                    cycleEndDate = finalEndDate.format(dateFmt),
+                    startDateMillis = startMillis,
+                    endDateMillis = endMillis,
+                    firstPayoutDateMillis = firstPayoutMillis,
                     payoutOrderType = payoutOrderType,
                     lifecycleStatus = "AWAITING_ACCEPTANCE",
                     termsVersion = 1,
@@ -386,6 +431,85 @@ fun CreateCircleScreen(navController: NavController) {
             } finally {
                 isSubmitting = false
             }
+        }
+    }
+
+    // ── CALENDAR DATE PICKER DIALOG (Contract Start, First Payout, Contract End) ──
+    activeDatePickerTarget?.let { target ->
+        val initialLocal = when (target) {
+            "START" -> contractStartDate
+            "FIRST_PAYOUT" -> firstPayoutDate
+            else -> contractEndDate
+        }
+        val initialUtcMillis = initialLocal.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+
+        DatePickerDialog(
+            onDismissRequest = { activeDatePickerTarget = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pickedMs = datePickerState.selectedDateMillis
+                        if (pickedMs != null) {
+                            val picked = java.time.Instant.ofEpochMilli(pickedMs)
+                                .atZone(java.time.ZoneOffset.UTC)
+                                .toLocalDate()
+                            when (target) {
+                                "START" -> {
+                                    contractStartDate = picked
+                                    syncExactScheduleDates()
+                                }
+                                "FIRST_PAYOUT" -> {
+                                    if (!picked.isAfter(contractStartDate)) {
+                                        Toast.makeText(context, "Round 1 Release Date must be after Contract Start Date.", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val daysBetween = java.time.temporal.ChronoUnit.DAYS.between(contractStartDate, picked).coerceIn(1L, 365L).toInt()
+                                        selectedFrequency = if (daysBetween == 14) "Bi-weekly" else "Custom"
+                                        customDaysInput = daysBetween.toString()
+                                        syncExactScheduleDates()
+                                        Toast.makeText(
+                                            context,
+                                            "Schedule set to Every $daysBetween Days across $exactParticipantCount participants.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                                "END" -> {
+                                    val minDays = exactParticipantCount.toLong()
+                                    val totalDays = java.time.temporal.ChronoUnit.DAYS.between(contractStartDate, picked)
+                                    if (totalDays < minDays) {
+                                        Toast.makeText(
+                                            context,
+                                            "Contract End Date must be at least $exactParticipantCount days after Start Date ($exactParticipantCount participants).",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        val daysPerRound = (totalDays / exactParticipantCount).coerceIn(1L, 365L).toInt()
+                                        selectedFrequency = if (daysPerRound == 14) "Bi-weekly" else "Custom"
+                                        customDaysInput = daysPerRound.toString()
+                                        syncExactScheduleDates()
+                                        Toast.makeText(
+                                            context,
+                                            "Calculated exact release interval: Every $daysPerRound Days for $exactParticipantCount participants.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
+                        activeDatePickerTarget = null
+                    }
+                ) {
+                    Text("Confirm", fontWeight = FontWeight.Bold, color = StitchNavy)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activeDatePickerTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
         }
     }
 
@@ -1093,10 +1217,10 @@ fun CreateCircleScreen(navController: NavController) {
                                 }
                             }
 
-                            // Payout Frequency
+                            // Payout / Release Frequency (Bi-weekly, Monthly, or Custom Days e.g. Every 10 Days)
                             Column {
                                 Text(
-                                    "PAYOUT FREQUENCY",
+                                    "PAYOUT & CONTRIBUTION FREQUENCY",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = StitchTextSecondary,
@@ -1105,7 +1229,7 @@ fun CreateCircleScreen(navController: NavController) {
                                 Spacer(Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     val isBiWeekly = selectedFrequency == "Bi-weekly"
                                     Surface(
@@ -1115,7 +1239,7 @@ fun CreateCircleScreen(navController: NavController) {
                                         color = if (isBiWeekly) StitchNavy else Color.White,
                                         border = BorderStroke(1.dp, if (isBiWeekly) StitchNavy else StitchBorder)
                                     ) {
-                                        Column(modifier = Modifier.padding(14.dp)) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1124,20 +1248,21 @@ fun CreateCircleScreen(navController: NavController) {
                                                 Text(
                                                     "Bi-weekly",
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.sp,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
                                                     color = if (isBiWeekly) Color.White else StitchTextPrimary
                                                 )
                                                 Icon(
                                                     if (isBiWeekly) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
                                                     contentDescription = null,
                                                     tint = if (isBiWeekly) Color.White else StitchBorder,
-                                                    modifier = Modifier.size(18.dp)
+                                                    modifier = Modifier.size(15.dp)
                                                 )
                                             }
-                                            Spacer(Modifier.height(4.dp))
+                                            Spacer(Modifier.height(3.dp))
                                             Text(
-                                                "15th & 30th of month",
-                                                fontSize = 11.sp,
+                                                "Every 14 days",
+                                                fontSize = 10.sp,
                                                 color = if (isBiWeekly) Color(0xFFCBD5E1) else StitchTextSecondary
                                             )
                                         }
@@ -1151,7 +1276,7 @@ fun CreateCircleScreen(navController: NavController) {
                                         color = if (isMonthly) StitchNavy else Color.White,
                                         border = BorderStroke(1.dp, if (isMonthly) StitchNavy else StitchBorder)
                                     ) {
-                                        Column(modifier = Modifier.padding(14.dp)) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1160,23 +1285,213 @@ fun CreateCircleScreen(navController: NavController) {
                                                 Text(
                                                     "Monthly",
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.sp,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
                                                     color = if (isMonthly) Color.White else StitchTextPrimary
                                                 )
                                                 Icon(
                                                     if (isMonthly) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
                                                     contentDescription = null,
                                                     tint = if (isMonthly) Color.White else StitchBorder,
-                                                    modifier = Modifier.size(18.dp)
+                                                    modifier = Modifier.size(15.dp)
                                                 )
                                             }
-                                            Spacer(Modifier.height(4.dp))
+                                            Spacer(Modifier.height(3.dp))
                                             Text(
-                                                "End of each month",
-                                                fontSize = 11.sp,
+                                                "Every 1 month",
+                                                fontSize = 10.sp,
                                                 color = if (isMonthly) Color(0xFFCBD5E1) else StitchTextSecondary
                                             )
                                         }
+                                    }
+
+                                    val isCustom = selectedFrequency == "Custom"
+                                    Surface(
+                                        onClick = { selectedFrequency = "Custom" },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isCustom) StitchNavy else Color.White,
+                                        border = BorderStroke(1.dp, if (isCustom) StitchNavy else StitchBorder)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "Custom",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    color = if (isCustom) Color.White else StitchTextPrimary
+                                                )
+                                                Icon(
+                                                    if (isCustom) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                                                    contentDescription = null,
+                                                    tint = if (isCustom) Color.White else StitchBorder,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                "Every $customCycleDays days",
+                                                fontSize = 10.sp,
+                                                color = if (isCustom) Color(0xFFCBD5E1) else StitchTextSecondary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (selectedFrequency == "Custom") {
+                                    Spacer(Modifier.height(10.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = StitchSurfaceBg,
+                                        border = BorderStroke(1.dp, StitchBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                "Custom Release Interval (Days per Round)",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = StitchTextPrimary
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                listOf("5", "7", "10", "15", "20").forEach { preset ->
+                                                    val activePreset = customDaysInput == preset
+                                                    Surface(
+                                                        onClick = { customDaysInput = preset },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = if (activePreset) StitchNavy else Color.White,
+                                                        border = BorderStroke(1.dp, if (activePreset) StitchNavy else StitchBorder),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text(
+                                                            "${preset}d",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (activePreset) Color.White else StitchTextSecondary,
+                                                            textAlign = TextAlign.Center,
+                                                            modifier = Modifier.padding(vertical = 6.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            OutlinedTextField(
+                                                value = customDaysInput,
+                                                onValueChange = { raw ->
+                                                    val digits = raw.filter { it.isDigit() }.take(3)
+                                                    customDaysInput = digits
+                                                },
+                                                label = { Text("Release every N days (e.g. 10)") },
+                                                suffix = { Text("days / round", fontSize = 12.sp, color = StitchTextSecondary) },
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(Modifier.height(14.dp))
+
+                                // Contract & Payout Calendar Dates (Exact to participating member count)
+                                val calDisplayFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
+                                Text(
+                                    "CONTRACT & PAYOUT CALENDAR ($exactParticipantCount PARTICIPATING MEMBERS = $exactParticipantCount ROUNDS)",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = StitchTextSecondary,
+                                    letterSpacing = 0.6.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        onClick = { activeDatePickerTarget = "START" },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = StitchSurfaceBg,
+                                        border = BorderStroke(1.dp, StitchBorder)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Filled.CalendarToday, contentDescription = null, tint = StitchNavy, modifier = Modifier.size(13.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("Contract Start", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = StitchTextSecondary)
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                contractStartDate.format(calDisplayFmt),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = StitchTextPrimary
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = { activeDatePickerTarget = "END" },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = StitchSurfaceBg,
+                                        border = BorderStroke(1.dp, StitchBorder)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Filled.Event, contentDescription = null, tint = StitchNavy, modifier = Modifier.size(13.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("Contract End (R$exactParticipantCount)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = StitchTextSecondary, maxLines = 1)
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                contractEndDate.format(calDisplayFmt),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = StitchTextPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    onClick = { activeDatePickerTarget = "FIRST_PAYOUT" },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = StitchBlueLight,
+                                    border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            Icon(Icons.Filled.DateRange, contentDescription = null, tint = StitchNavy, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Column {
+                                                Text("Round 1 Due & Release Date ($scheduleText)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = StitchNavy)
+                                                Text(
+                                                    "Exact for $exactParticipantCount members ($durationLabel). All members share each round's due date; payouts rotate per slot until ${contractEndDate.format(calDisplayFmt)}.",
+                                                    fontSize = 10.sp,
+                                                    color = StitchTextSecondary
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            firstPayoutDate.format(calDisplayFmt),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = StitchBlue
+                                        )
                                     }
                                 }
                             }
@@ -1357,6 +1672,12 @@ fun CreateCircleScreen(navController: NavController) {
 
                 // Member Rotation List Card
                 item {
+                    val myCreateIdx = selectedMembers.indexOfFirst { it.isYou }
+                    val myCreateSlot = if (myCreateIdx >= 0) myCreateIdx + 1 else 1
+                    val myCreateMember = selectedMembers.getOrNull(myCreateIdx.coerceAtLeast(0))
+                    val myCreateDate = myCreateMember?.payoutDate?.ifBlank { computeRoundDate(myCreateSlot, selectedFrequency) }
+                        ?: computeRoundDate(myCreateSlot, selectedFrequency)
+
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
@@ -1364,12 +1685,58 @@ fun CreateCircleScreen(navController: NavController) {
                         border = BorderStroke(1.dp, StitchBorder)
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
+                            // Highlighted Organizer / Personal Exact Payout Banner
+                            Surface(
+                                color = StitchDarkNavy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(
+                                            Icons.Filled.EventAvailable,
+                                            contentDescription = null,
+                                            tint = Color(0xFF34D399),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                "YOUR EXACT PAYOUT DATE (SLOT #$myCreateSlot OF ${selectedMembers.size.coerceAtLeast(1)})",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFF34D399),
+                                                letterSpacing = 0.5.sp
+                                            )
+                                            Text(
+                                                myCreateDate,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        "₱${String.format(Locale.US, "%,.0f", potPerRound)}",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF60A5FA)
+                                    )
+                                }
+                            }
+
                             selectedMembers.forEachIndexed { idx, member ->
                                 val roundNum = idx + 1
                                 val roundDate = member.payoutDate.ifBlank { computeRoundDate(roundNum, selectedFrequency) }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .background(if (member.isYou) StitchBlueLight.copy(alpha = 0.45f) else Color.White)
                                         .padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1382,13 +1749,13 @@ fun CreateCircleScreen(navController: NavController) {
                                     Spacer(Modifier.width(6.dp))
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (roundNum == 1) StitchBlueLight else StitchSurfaceBg
+                                        color = if (member.isYou) StitchNavy else if (roundNum == 1) StitchBlueLight else StitchSurfaceBg
                                     ) {
                                         Text(
                                             "#$roundNum",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = if (roundNum == 1) StitchBlue else StitchTextSecondary,
+                                            color = if (member.isYou) Color.White else if (roundNum == 1) StitchBlue else StitchTextSecondary,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
@@ -1418,10 +1785,10 @@ fun CreateCircleScreen(navController: NavController) {
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "Round $roundNum • $roundDate",
+                                            text = if (member.isYou) "Your Payout Date: $roundDate (Round $roundNum)" else "Payout Date: $roundDate (Round $roundNum)",
                                             fontSize = 11.sp,
-                                            color = if (roundNum == 1) StitchBlue else StitchTextSecondary,
-                                            fontWeight = FontWeight.Medium
+                                            color = if (member.isYou) StitchNavy else if (roundNum == 1) StitchBlue else StitchTextSecondary,
+                                            fontWeight = if (member.isYou) FontWeight.ExtraBold else FontWeight.Medium
                                         )
                                     }
 
@@ -1873,9 +2240,11 @@ fun CreateCircleScreen(navController: NavController) {
                                     ) {
                                         pair.forEach { slotIdx ->
                                             val slotNum = slotIdx + 1
+                                            val slotPayoutDate = computeRoundDate(slotNum, selectedFrequency)
                                             val member = selectedMembers.getOrNull(slotIdx)
                                             if (member != null) {
                                                 val isOrg = member.isYou
+                                                val displaySlotDate = member.payoutDate.ifBlank { slotPayoutDate }
                                                 Surface(
                                                     modifier = Modifier.weight(1f),
                                                     shape = RoundedCornerShape(12.dp),
@@ -1901,15 +2270,24 @@ fun CreateCircleScreen(navController: NavController) {
                                                             )
                                                         }
                                                         Spacer(Modifier.width(8.dp))
-                                                        Text(
-                                                            text = if (isOrg) "You (Organizer)" else member.name,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (isOrg) Color.White else StitchTextPrimary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = if (isOrg) "You (Organizer)" else member.name,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isOrg) Color.White else StitchTextPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = if (isOrg) "Your Payout: $displaySlotDate" else "Payout: $displaySlotDate",
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = if (isOrg) Color(0xFF34D399) else StitchBlue,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
                                                         if (isOrg) {
                                                             Icon(
                                                                 Icons.Filled.VerifiedUser,

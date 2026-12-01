@@ -51,7 +51,7 @@ This guide provides a structured script and pre-recording checklist for recordin
 ### Segment 4: Fixed Contributions, Contract-Enforced Payout & Unified History (2:55 – 4:30)
 1. **Submit Fixed Round Contributions (Step 4 of 5):**
    - Have each member tap **Pay Fixed Contribution**, enter their 4-digit MPIN, and show the live ledger card updating (`Paid`, timestamp, ledger sequence, and `Stellar Tx Confirmed`).
-   - Briefly show the **Soroban Smart Contract Enforcement Checks** card (demonstrating that post-activation edits, custom/partial amounts, premature payouts while a member is unpaid, or duplicate contributions/payouts are rejected by the contract).
+   - Point out that once activated, all edit/revise controls are permanently locked, contributions are fixed to the exact agreed amount, and **Trigger Soroban Contract Payout** remains disabled until all participating members have paid for the round.
 2. **Trigger Deterministic Soroban Payout (Step 4 -> Step 5):**
    - Once all members have paid for the active round (`N/N Collected`), tap **Trigger Soroban Contract Payout** and sign with the 4-digit MPIN.
    - Explain that the caller cannot choose or modify the recipient or amount — `PundarCircleContract` derives both from the locked Circle state (`fixed_contribution * member_count`) and pays the scheduled Round 1 recipient.

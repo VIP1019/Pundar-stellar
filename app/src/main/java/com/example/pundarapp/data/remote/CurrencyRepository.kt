@@ -67,7 +67,7 @@ object CurrencyRepository {
     private var cachedRates: Map<String, Double> = DEFAULT_RATES
     @Volatile
     private var lastFetchTime: Long = 0
-    private const val CACHE_DURATION_MS = 60_000L // 60 seconds
+    private const val CACHE_DURATION_MS = 60 * 60_000L // 60 minutes session stability unless forceRefresh = true
 
     fun getDefaultRate(currencyCode: String): Double {
         return DEFAULT_RATES[currencyCode.uppercase()] ?: DEFAULT_PHP_PER_XLM

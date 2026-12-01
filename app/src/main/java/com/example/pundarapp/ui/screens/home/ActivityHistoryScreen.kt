@@ -49,6 +49,7 @@ fun ActivityHistoryScreen(navController: NavController) {
             val uniqueActivities = remember(AppState.homeActivities.toList()) {
                 val list = mutableListOf<HomeActivity>()
                 for (act in AppState.homeActivities) {
+                    if (act.subtitle.trim().startsWith("Pending", ignoreCase = true)) continue
                     val normAmt = act.amount.replace(" ", "")
                     val isDup = list.any { existing ->
                         (act.referenceId.isNotBlank() && existing.referenceId == act.referenceId) ||

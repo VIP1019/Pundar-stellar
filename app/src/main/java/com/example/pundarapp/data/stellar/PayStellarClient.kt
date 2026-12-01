@@ -46,6 +46,37 @@ object PayStellarClient {
     suspend fun generateKeyPair(): KeyPair = KeyPair.random()
 
     /**
+     * Validates whether [address] is a structurally valid 56-character Stellar Ed25519 public key (`G...`).
+     */
+    fun isValidStellarPublicKey(address: String): Boolean {
+        val trimmed = address.trim()
+        if (!trimmed.startsWith("G") || trimmed.length != 56) return false
+        return try {
+            org.stellar.sdk.KeyPair.fromAccountId(trimmed)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Safely truncates [memo] so its UTF-8 byte length never exceeds Stellar's 28-byte MemoText limit.
+     */
+    fun truncateMemoUtf8(memo: String, maxBytes: Int = 28): String {
+        val trimmed = memo.trim()
+        if (trimmed.encodeToByteArray().size <= maxBytes) return trimmed
+        val sb = StringBuilder()
+        var byteCount = 0
+        for (ch in trimmed) {
+            val charBytes = ch.toString().encodeToByteArray().size
+            if (byteCount + charBytes > maxBytes) break
+            sb.append(ch)
+            byteCount += charBytes
+        }
+        return sb.toString()
+    }
+
+    /**
      * Returns true ONLY when Horizon confirms the account does not exist on-chain (HTTP 404).
      * In Soneso SDK (`RequestBuilder.executeGetRequest`), HTTP 404 throws `BadRequestException(code = 404, body = ...)`
      * which is a subclass of `NetworkException(code = 404)`.
@@ -122,8 +153,10 @@ object PayStellarClient {
     }
 
     /**
-     * Builds, signs and submits one native XLM payment.
-     * [secret] is wiped before returning. [memo] is optional and must be <= 28 UTF-8 bytes.
+     * Builds, signs and submits one native XLM payment on Stellar Testnet.
+     * Automatically ensures both source and destination accounts exist on Stellar Testnet
+     * (recovering via Friendbot on HTTP 404) and truncates [memo] safely to <= 28 UTF-8 bytes.
+     * [secret] is wiped before returning.
      */
     suspend fun sendPayment(
         secret: CharArray,
@@ -135,28 +168,58 @@ object PayStellarClient {
             clearCharArray(secret)
             return@withContext PaymentResult.Failure("invalid_amount", "Amount must be greater than zero.")
         }
-        if (memo.encodeToByteArray().size > 28) {
+        val cleanDest = destination.trim()
+        if (!isValidStellarPublicKey(cleanDest)) {
             clearCharArray(secret)
-            return@withContext PaymentResult.Failure("memo_too_long", "Memo is longer than 28 bytes.")
+            return@withContext PaymentResult.Failure("invalid_destination", "Invalid Stellar Testnet address.")
         }
+        val safeMemo = truncateMemoUtf8(memo, 28)
 
-        // Stage 1: nothing has been sent yet, so any failure here is a plain Failure.
+        // Stage 1: build & sign transaction on Stellar Testnet.
         val envelope: String
         val hash: String
         try {
             val keyPair = KeyPair.fromSecretSeed(secret)
-            val source = horizon.loadAccount(keyPair.getAccountId())
+            val sourceAccountId = keyPair.getAccountId()
+
+            // Ensure sender account exists on Stellar Testnet (recover via Friendbot if HTTP 404)
+            val source = try {
+                horizon.loadAccount(sourceAccountId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isMissingAccountError(e)) {
+                    fundTestnetAccount(sourceAccountId)
+                    horizon.loadAccount(sourceAccountId)
+                } else {
+                    throw e
+                }
+            }
+
+            // Ensure destination account exists on Stellar Testnet so PaymentOperation never fails with op_no_destination
+            if (cleanDest != sourceAccountId) {
+                try {
+                    horizon.loadAccount(cleanDest)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (isMissingAccountError(e)) {
+                        fundTestnetAccount(cleanDest)
+                    }
+                }
+            }
+
             val builder = TransactionBuilder(source, Network.TESTNET)
                 .setBaseFee(AbstractTransaction.MIN_BASE_FEE)
                 .addOperation(
                     PaymentOperation(
-                        destination = destination,
+                        destination = cleanDest,
                         asset = AssetTypeNative,
                         amount = Stroops.toXlmString(amountStroops)
                     )
                 )
                 .setTimeout(180L)
-            if (memo.isNotEmpty()) builder.addMemo(MemoText(memo))
+            if (safeMemo.isNotEmpty()) builder.addMemo(MemoText(safeMemo))
             val tx = builder.build()
             tx.sign(keyPair)
             envelope = tx.toEnvelopeXdrBase64()
@@ -170,7 +233,7 @@ object PayStellarClient {
             clearCharArray(secret)
         }
 
-        // Stage 2: submit. Timeouts here leave the outcome unknown.
+        // Stage 2: submit to Horizon Testnet. Timeouts here leave the outcome unknown.
         try {
             val response = horizon.submitTransaction(envelope)
             if (response.successful) PaymentResult.Success(response.hash)
@@ -180,6 +243,58 @@ object PayStellarClient {
         } catch (e: Exception) {
             Log.e(TAG, "Payment submit failed", e)
             mapError(e, hash = hash, submitted = true)
+        }
+    }
+
+    /**
+     * Executes a real on-chain Stellar Testnet deposit into [destinationPublicKey] by provisioning
+     * a Testnet Friendbot bridge account and submitting a native XLM `PaymentOperation` on Testnet.
+     * Returns [PaymentResult.Success] with the verifiable 64-hex Stellar Testnet transaction hash.
+     */
+    suspend fun creditTestnetWalletViaFriendbotBridge(
+        destinationPublicKey: String,
+        amountStroops: Long,
+        memo: String = "PUNDAR Testnet CashIn"
+    ): PaymentResult = withContext(Dispatchers.IO) {
+        val cleanDest = destinationPublicKey.trim()
+        if (!isValidStellarPublicKey(cleanDest)) {
+            return@withContext PaymentResult.Failure("invalid_destination", "Wallet does not have a valid Stellar Testnet address.")
+        }
+        // Cap single Friendbot bridge transfer at 9,900 XLM (99_000_000_000 stroops) so fees + 1 XLM base reserve stay intact
+        val safeStroops = amountStroops.coerceIn(10_000L, 99_000_000_000L)
+        try {
+            // Ensure destination account is initialized on Testnet first
+            try {
+                horizon.loadAccount(cleanDest)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isMissingAccountError(e)) {
+                    fundTestnetAccount(cleanDest)
+                }
+            }
+
+            val bridgeKeyPair = KeyPair.random()
+            val bridgeFunded = fundTestnetAccount(bridgeKeyPair.getAccountId())
+            if (bridgeFunded.isFailure) {
+                return@withContext PaymentResult.Failure(
+                    "friendbot_unavailable",
+                    "Stellar Testnet Friendbot faucet is temporarily busy. Please try again."
+                )
+            }
+            val bridgeSeed = bridgeKeyPair.getSecretSeed()
+                ?: return@withContext PaymentResult.Failure("seed_error", "Unable to initialize Testnet bridge signer.")
+            sendPayment(
+                secret = bridgeSeed,
+                destination = cleanDest,
+                amountStroops = safeStroops,
+                memo = truncateMemoUtf8(memo, 28)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Testnet bridge Cash In failed", e)
+            PaymentResult.Failure("bridge_error", e.message ?: "Stellar Testnet Cash In failed.")
         }
     }
 

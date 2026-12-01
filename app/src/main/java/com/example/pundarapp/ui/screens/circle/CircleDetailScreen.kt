@@ -92,11 +92,20 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
     } else {
         circle.members.firstOrNull()?.isYou == true
     }
-    val myMemberEntry = circle.members.find {
-        it.isYou || it.userId == currentUserId || it.name.equals(currentUserName, ignoreCase = true)
+    val myMemberEntry = circle.findCurrentUserMember(currentUserId, currentUserName)
+    val myMemberIndex = circle.members.indexOfFirst { m ->
+        m.isYou ||
+            (currentUserId.isNotBlank() && m.userId.equals(currentUserId, ignoreCase = true)) ||
+            (currentUserName.isNotBlank() && m.name.equals(currentUserName, ignoreCase = true))
     }
     val isMember = myMemberEntry != null
     val totalMembers = circle.members.size.coerceAtLeast(1)
+    val mySlotNumber = if (myMemberEntry != null) {
+        myMemberEntry.payoutRound.takeIf { it > 0 } ?: ((myMemberIndex.takeIf { it >= 0 } ?: 0) + 1)
+    } else 0
+    val myExactPayoutDate = if (mySlotNumber > 0) {
+        circle.exactPayoutDateForSlot(mySlotNumber, myMemberEntry?.payoutDate.orEmpty())
+    } else ""
     val scheduledPayout = circle.scheduledPayoutAmount
     val currentRecipient = circle.currentRoundRecipient
     val contributedCount = circle.members.count { it.status == ContributionStatus.PAID }
@@ -154,7 +163,6 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
     // Step 5 of 5 Released Paluwagan Invoice view state
     var activeInvoiceReceipt by remember { mutableStateOf<CircleTransactionRecord?>(null) }
-    var validationBannerMessage by remember { mutableStateOf<String?>(null) }
 
     // ── 12-CLAUSE SOROBAN & PARTICIPANT CONTRACT MODAL (a - l) ───────
     if (showContractRulesDialog) {
@@ -399,7 +407,25 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 Text("• Fixed Contribution: ₱${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} / round", fontSize = 12.sp, color = DetailTextPrimary)
                                 Text("• Schedule: ${circle.targetDate}", fontSize = 12.sp, color = DetailTextPrimary)
                                 Text("• Total Participants: $totalMembers Verified Members", fontSize = 12.sp, color = DetailTextPrimary)
-                                Text("• Member Roster: ${circle.members.joinToString(", ") { "#${it.payoutRound} ${it.name}" }}", fontSize = 11.sp, color = DetailTextSecondary)
+                                if (mySlotNumber > 0 && myExactPayoutDate.isNotBlank()) {
+                                    Text(
+                                        "• Your Scheduled Payout: Slot #$mySlotNumber on $myExactPayoutDate (₱${String.format(Locale.US, "%,.2f", scheduledPayout)})",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF065F46)
+                                    )
+                                }
+                                Text(
+                                    "• Member Payout Schedule: ${
+                                        circle.members.mapIndexed { i, m ->
+                                            val r = m.payoutRound.takeIf { it > 0 } ?: (i + 1)
+                                            val d = circle.exactPayoutDateForSlot(r, m.payoutDate)
+                                            "#$r ${m.name} ($d)"
+                                        }.joinToString(" • ")
+                                    }",
+                                    fontSize = 11.sp,
+                                    color = DetailTextSecondary
+                                )
                                 Text("• Scheduled Payout / Round: ₱${String.format(Locale.US, "%,.2f", scheduledPayout)}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DetailBlue)
                             }
                         }
@@ -1062,27 +1088,61 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                         shape = RoundedCornerShape(12.dp)
                     )
 
-                    Text("Contribution Schedule:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DetailTextPrimary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Bi-weekly (15th & 30th)", "Monthly (End of month)").forEach { sched ->
-                            val selected = revisedScheduleInput == sched
+                    Text("Release & Contribution Schedule:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DetailTextPrimary)
+                    var revisedCustomDays by remember {
+                        mutableStateOf(
+                            if (circle.payoutFrequencyUnit.equals("Days", ignoreCase = true) && circle.payoutFrequencyValue != 14)
+                                circle.payoutFrequencyValue.toString()
+                            else "10"
+                        )
+                    }
+                    val isRevBiWeekly = revisedScheduleInput.startsWith("Bi-weekly")
+                    val isRevMonthly = revisedScheduleInput.startsWith("Monthly")
+                    val isRevCustom = !isRevBiWeekly && !isRevMonthly
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "Bi-weekly" to "Bi-weekly (Every 14 Days)",
+                            "Monthly" to "Monthly (Every 1 Month)",
+                            "Custom" to "Every ${(revisedCustomDays.toIntOrNull() ?: 10).coerceAtLeast(1)} Days"
+                        ).forEach { (shortLabel, fullSched) ->
+                            val selected = when (shortLabel) {
+                                "Bi-weekly" -> isRevBiWeekly
+                                "Monthly" -> isRevMonthly
+                                else -> isRevCustom
+                            }
                             Surface(
-                                onClick = { revisedScheduleInput = sched },
+                                onClick = { revisedScheduleInput = fullSched },
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (selected) DetailNavy else DetailSurfaceBg,
                                 border = BorderStroke(1.dp, if (selected) DetailNavy else DetailBorder),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(
-                                    sched,
+                                    shortLabel,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (selected) Color.White else DetailTextPrimary,
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp)
                                 )
                             }
                         }
+                    }
+                    if (isRevCustom) {
+                        OutlinedTextField(
+                            value = revisedCustomDays,
+                            onValueChange = { raw ->
+                                val d = raw.filter { it.isDigit() }.take(3)
+                                revisedCustomDays = d
+                                val n = (d.toIntOrNull() ?: 10).coerceAtLeast(1)
+                                revisedScheduleInput = "Every $n ${if (n == 1) "Day" else "Days"}"
+                            },
+                            label = { Text("Custom release interval (days)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
                     }
 
                     Row(
@@ -1197,7 +1257,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             val pubKey = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
                             val encSeed = AuthRepository.getCurrentUserEncryptedSeed().orEmpty()
                             val memberAddresses = circle.members.map { it.stellarPublicKey.ifBlank { pubKey } }
-                            val cycleSecs = (circle.payoutFrequencyValue.coerceAtLeast(1) * 86400L)
+                            val cycleSecs = circle.cycleDurationSeconds
                             val contribXlm = if (circle.currency == "PHP") AppState.phpToXlm(circle.contributionPerMonth) else circle.contributionPerMonth
 
                             val netRes = StellarWalletManager.activateCircleOnTestnet(
@@ -1813,6 +1873,90 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                     }
                 }
 
+                // ── YOUR EXACT SCHEDULED PAYOUT BANNER (Pre-Activation) ────────
+                if (myMemberEntry != null && mySlotNumber > 0) {
+                    item {
+                        val contractEndDisplay = circle.exactPayoutDateForSlot(totalMembers, circle.cycleEndDate)
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = DetailDarkNavy)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Filled.EventAvailable,
+                                            contentDescription = null,
+                                            tint = Color(0xFF34D399),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "YOUR SCHEDULED PAYOUT DATE",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF34D399),
+                                            letterSpacing = 0.6.sp
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color.White.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            "SLOT #$mySlotNumber OF $totalMembers",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            myExactPayoutDate,
+                                            fontSize = 22.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            "Schedule: ${circle.targetDate} • Ends $contractEndDisplay",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFCBD5E1)
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            "₱${String.format(Locale.US, "%,.2f", scheduledPayout)}",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF60A5FA)
+                                        )
+                                        Text(
+                                            "Your Payout Pot",
+                                            fontSize = 10.sp,
+                                            color = Color(0xFF94A3B8)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // ── MEMBERS CARD (Clean, Non-Truncated Layout) ─────────────────
                 item {
                     Card(
@@ -1831,8 +1975,8 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "Members",
-                                    fontSize = 18.sp,
+                                    "Members & Payout Dates",
+                                    fontSize = 17.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = DetailTextPrimary
                                 )
@@ -1846,6 +1990,10 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
                             circle.members.forEachIndexed { idx, member ->
                                 val slotNum = member.payoutRound.takeIf { it > 0 } ?: (idx + 1)
+                                val memberExactDate = circle.exactPayoutDateForSlot(slotNum, member.payoutDate)
+                                val isCurrentUserRow = member.isYou ||
+                                    (currentUserId.isNotBlank() && member.userId.equals(currentUserId, ignoreCase = true)) ||
+                                    (currentUserName.isNotBlank() && member.name.equals(currentUserName, ignoreCase = true))
                                 val isDeclined = member.acceptanceStatus == "DECLINED"
                                 val isAccepted = member.acceptanceStatus == "ACCEPTED" && member.acceptedTermsVersion == circle.termsVersion
                                 val isMemberOrganizer = if (circle.creatorId.isNotBlank()) {
@@ -1856,10 +2004,18 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = if (isDeclined) Color(0xFFFEF2F2) else DetailSurfaceBg,
+                                    color = when {
+                                        isDeclined -> Color(0xFFFEF2F2)
+                                        isCurrentUserRow -> DetailBlueLight
+                                        else -> DetailSurfaceBg
+                                    },
                                     border = BorderStroke(
-                                        1.dp,
-                                        if (isDeclined) Color(0xFFFECACA) else DetailBorder
+                                        if (isCurrentUserRow) 1.5.dp else 1.dp,
+                                        when {
+                                            isDeclined -> Color(0xFFFECACA)
+                                            isCurrentUserRow -> DetailBlue
+                                            else -> DetailBorder
+                                        }
                                     ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -1881,29 +2037,39 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                         .background(
                                                             when {
                                                                 isDeclined -> Color(0xFFDC2626)
-                                                                member.isYou -> DetailNavy
+                                                                isCurrentUserRow -> DetailNavy
                                                                 else -> DetailBlue
                                                             }
                                                         ),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(
-                                                        member.initials,
+                                                        if (isCurrentUserRow) "YOU" else member.initials,
                                                         color = Color.White,
                                                         fontWeight = FontWeight.Bold,
-                                                        fontSize = 12.sp
+                                                        fontSize = if (isCurrentUserRow) 10.sp else 12.sp
                                                     )
                                                 }
                                                 Spacer(Modifier.width(10.dp))
-                                                Text(
-                                                    text = member.name,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 14.sp,
-                                                    color = DetailTextPrimary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = if (isCurrentUserRow) "You (${member.name})" else member.name,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 14.sp,
+                                                        color = DetailTextPrimary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = if (isCurrentUserRow)
+                                                            "Your Payout Date: $memberExactDate"
+                                                        else
+                                                            "Scheduled Payout: $memberExactDate",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (isCurrentUserRow) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                        color = if (isCurrentUserRow) DetailNavy else DetailBlue
+                                                    )
+                                                }
                                             }
 
                                             Spacer(Modifier.width(8.dp))
@@ -1968,21 +2134,23 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "Slot $slotNum • ₱${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} / round",
-                                                fontSize = 12.sp,
+                                                text = "Slot #$slotNum • ₱${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} / round • Pot ₱${String.format(Locale.US, "%,.0f", scheduledPayout)}",
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = DetailTextSecondary,
                                                 maxLines = 1,
-                                                softWrap = false
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
                                             )
+                                            Spacer(Modifier.width(6.dp))
                                             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                if (member.isYou) {
+                                                if (isCurrentUserRow) {
                                                     Surface(
                                                         shape = RoundedCornerShape(6.dp),
                                                         color = DetailNavy
                                                     ) {
                                                         Text(
-                                                            "YOU",
+                                                            "YOU • $memberExactDate",
                                                             fontSize = 9.sp,
                                                             fontWeight = FontWeight.ExtraBold,
                                                             color = Color.White,
@@ -1995,7 +2163,8 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                 if (isMemberOrganizer) {
                                                     Surface(
                                                         shape = RoundedCornerShape(6.dp),
-                                                        color = DetailBlueLight
+                                                        color = Color.White,
+                                                        border = BorderStroke(1.dp, DetailBorder)
                                                     ) {
                                                         Text(
                                                             "ADMIN",
@@ -2095,9 +2264,9 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 }
                                 Text(
                                     if (circle.termsVersion > 1) {
-                                        "The Circle Admin updated the member list to $totalMembers participants (Terms v${circle.termsVersion}). Please review the updated member roster and 12 mandatory Circle rules (a - l) before accepting or declining."
+                                        "The Circle Admin updated the member list to $totalMembers participants (Terms v${circle.termsVersion}). Your scheduled payout is Slot #$mySlotNumber on $myExactPayoutDate. Please review the updated member roster and 12 mandatory Circle rules (a - l) before accepting or declining."
                                     } else {
-                                        "You have been invited to join \"${circle.name}\" in Slot ${myMemberEntry.payoutRound}. You must review the 12 mandatory Circle Terms & Conditions (a - l) before deciding whether to accept or decline."
+                                        "You have been invited to join \"${circle.name}\" in Slot #$mySlotNumber (Your Scheduled Payout Date: $myExactPayoutDate). You must review the 12 mandatory Circle Terms & Conditions (a - l) before deciding whether to accept or decline."
                                     },
                                     fontSize = 12.sp,
                                     color = DetailTextSecondary
@@ -2610,6 +2779,103 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                     }
                 }
 
+                // ── YOUR EXACT SCHEDULED PAYOUT CARD (Active / Completed) ───
+                if (myMemberEntry != null && mySlotNumber > 0) {
+                    item {
+                        val alreadyPaidOutToMe = circle.lifecycleStatus == "COMPLETED" ||
+                            circle.paidRounds.contains(mySlotNumber) ||
+                            myMemberEntry.hasReceivedPayout
+                        val isMyTurnThisRound = circle.lifecycleStatus == "ACTIVE" && mySlotNumber == circle.currentRound
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = DetailDarkNavy)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            if (alreadyPaidOutToMe) Icons.Filled.CheckCircle else Icons.Filled.EventAvailable,
+                                            contentDescription = null,
+                                            tint = if (alreadyPaidOutToMe || isMyTurnThisRound) Color(0xFF34D399) else Color(0xFF60A5FA),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            when {
+                                                alreadyPaidOutToMe -> "YOUR PAYOUT DISBURSED"
+                                                isMyTurnThisRound -> "YOU ARE THIS ROUND'S RECIPIENT"
+                                                else -> "YOUR SCHEDULED PAYOUT DATE"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (alreadyPaidOutToMe || isMyTurnThisRound) Color(0xFF34D399) else Color(0xFF60A5FA),
+                                            letterSpacing = 0.6.sp
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color.White.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            "SLOT #$mySlotNumber OF $totalMembers",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            myExactPayoutDate,
+                                            fontSize = 23.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            when {
+                                                alreadyPaidOutToMe -> "Settled in Round #$mySlotNumber • Credited to your wallet"
+                                                isMyTurnThisRound -> "Active Round #${circle.currentRound} • Releases once all $totalMembers members pay"
+                                                else -> "Round #$mySlotNumber Release • Current R${circle.currentRound} Due: ${circle.currentRoundContributionDueFormatted}"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFCBD5E1)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            "₱${String.format(Locale.US, "%,.2f", scheduledPayout)}",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF34D399)
+                                        )
+                                        Text(
+                                            "Your Payout Pot",
+                                            fontSize = 10.sp,
+                                            color = Color(0xFF94A3B8)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // ── ESCROW SUMMARY CARD (Matches Screenshot 4 Top Card) ─────
                 item {
                     Card(
@@ -2688,6 +2954,34 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 }
                             }
 
+                            // Contract Dates & Shared Round Contribution Due Date Banner
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = DetailSurfaceBg,
+                                border = BorderStroke(1.dp, DetailBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    if (circle.cycleStartDate.isNotBlank() && circle.cycleEndDate.isNotBlank()) {
+                                        Text(
+                                            "Contract Period: ${circle.cycleStartDate} – ${circle.cycleEndDate}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DetailTextPrimary
+                                        )
+                                    }
+                                    Text(
+                                        "Round ${circle.currentRound} Contribution Due (All Members): ${circle.currentRoundContributionDueFormatted}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DetailBlue
+                                    )
+                                }
+                            }
+
                             HorizontalDivider(color = DetailBorder)
 
                             // Round Recipient Row
@@ -2716,6 +3010,11 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
+                                        val recipientSlot = circle.currentRound.coerceIn(1, totalMembers)
+                                        val recipientExactDate = circle.exactPayoutDateForSlot(
+                                            recipientSlot,
+                                            currentRecipient?.payoutDate.orEmpty()
+                                        )
                                         Text(
                                             currentRecipient?.name ?: "Round Recipient",
                                             fontWeight = FontWeight.Bold,
@@ -2725,10 +3024,11 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            "Round Recipient (Slot #${circle.currentRound})",
+                                            "Round Recipient (Slot #$recipientSlot) • Release: $recipientExactDate",
                                             fontSize = 11.sp,
                                             color = DetailTextSecondary,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -2813,6 +3113,10 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
                             circle.members.forEachIndexed { idx, member ->
                                 val roundNum = member.payoutRound.takeIf { it > 0 } ?: (idx + 1)
+                                val isCurrentUserRow = member.isYou ||
+                                    (currentUserId.isNotBlank() && member.userId.equals(currentUserId, ignoreCase = true)) ||
+                                    (currentUserName.isNotBlank() && member.name.equals(currentUserName, ignoreCase = true))
+                                val memberPayoutDate = circle.exactPayoutDateForSlot(roundNum, member.payoutDate)
                                 val isRecipientThisRound = roundNum == circle.currentRound
                                 val isOrg = idx == 0 || member.userId == circle.creatorId
                                 val isPaid = member.status == ContributionStatus.PAID
@@ -2837,9 +3141,10 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         else -> Color(0xFFFFFBEB)
                                     },
                                     border = BorderStroke(
-                                        1.dp,
+                                        if (isCurrentUserRow) 1.5.dp else 1.dp,
                                         when {
                                             isOverdue -> Color(0xFFFECACA)
+                                            isCurrentUserRow -> DetailNavy
                                             isPaid -> DetailBorder
                                             else -> Color(0xFFFDE68A)
                                         }
@@ -2864,23 +3169,23 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                         .background(
                                                             when {
                                                                 isOverdue -> Color(0xFFDC2626)
-                                                                member.isYou -> DetailNavy
+                                                                isCurrentUserRow -> DetailNavy
                                                                 else -> DetailBlueLight
                                                             }
                                                         ),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(
-                                                        if (member.isYou) "ME" else member.initials,
+                                                        if (isCurrentUserRow) "ME" else member.initials,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 12.sp,
-                                                        color = if (member.isYou || isOverdue) Color.White else DetailNavy
+                                                        color = if (isCurrentUserRow || isOverdue) Color.White else DetailNavy
                                                     )
                                                 }
                                                 Spacer(Modifier.width(10.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        if (member.isYou) "You (${member.name})" else member.name,
+                                                        if (isCurrentUserRow) "You (${member.name})" else member.name,
                                                         fontWeight = FontWeight.ExtraBold,
                                                         fontSize = 14.sp,
                                                         color = DetailTextPrimary,
@@ -2932,10 +3237,12 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                             }
                                         }
 
-                                        // Second Row: Role Badges (Never squeezed or wrapped vertically)
+                                        // Second Row: Role & Exact Payout Date Badges
                                         Spacer(Modifier.height(8.dp))
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -2949,6 +3256,21 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     color = DetailTextSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (isCurrentUserRow) DetailNavy else Color.White,
+                                                border = BorderStroke(1.dp, if (isCurrentUserRow) DetailNavy else DetailBorder)
+                                            ) {
+                                                Text(
+                                                    if (isCurrentUserRow) "YOUR PAYOUT: $memberPayoutDate" else "PAYOUT: $memberPayoutDate",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (isCurrentUserRow) Color.White else DetailBlue,
                                                     maxLines = 1,
                                                     softWrap = false,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -2990,23 +3312,24 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         }
 
                                         Spacer(Modifier.height(6.dp))
+                                        val sharedDueDate = circle.currentRoundContributionDueFormatted
                                         if (isPaid && member.formattedPaidTime.isNotBlank()) {
                                             Text(
-                                                "Paid: ${member.formattedPaidTime} • Score: ${member.pundarScore} pts",
+                                                "Paid: ${member.formattedPaidTime} • Scheduled Payout: $memberPayoutDate • Score: ${member.pundarScore} pts",
                                                 fontSize = 11.sp,
                                                 color = Color(0xFF059669),
                                                 fontWeight = FontWeight.Medium
                                             )
                                         } else if (isOverdue) {
                                             Text(
-                                                "FAILED PAYMENT • Banned from other Circles • Score: ${member.pundarScore} pts (-50)",
+                                                "SYSTEM AUTO-BANNED • Missed $sharedDueDate due date • Slot #$roundNum Date: $memberPayoutDate • Score: ${member.pundarScore} pts (-50)",
                                                 fontSize = 11.sp,
                                                 color = Color(0xFFDC2626),
                                                 fontWeight = FontWeight.Bold
                                             )
                                         } else {
                                             Text(
-                                                "Due on or before ${member.payoutDate.ifBlank { "cycle due date" }} • Score: ${member.pundarScore} pts",
+                                                "Contribution Due: $sharedDueDate • Scheduled Payout: $memberPayoutDate • Score: ${member.pundarScore} pts",
                                                 fontSize = 11.sp,
                                                 color = Color(0xFFB45309)
                                             )
@@ -3061,7 +3384,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                if (member.isYou) {
+                                                if (isCurrentUserRow) {
                                                     Button(
                                                         onClick = {
                                                             mpinInput = ""
@@ -3082,46 +3405,20 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                             softWrap = false
                                                         )
                                                     }
+                                                } else if (isOverdue) {
+                                                    Text(
+                                                        "Auto-banned by system after due date",
+                                                        fontSize = 11.sp,
+                                                        color = Color(0xFFDC2626),
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
                                                 } else {
                                                     Text(
-                                                        "Awaiting member's own payment",
+                                                        "Awaiting member's own payment (System auto-bans if unpaid after $sharedDueDate)",
                                                         fontSize = 11.sp,
                                                         color = DetailTextSecondary,
                                                         fontWeight = FontWeight.Medium
                                                     )
-                                                }
-
-                                                if (isOrganizer && !member.isYou && !isOverdue) {
-                                                    TextButton(
-                                                        onClick = {
-                                                            scope.launch {
-                                                                val res = CircleRepository.markMemberFailedPayment(
-                                                                    circleId = circle.id,
-                                                                    targetUserId = member.userId.ifBlank { member.name },
-                                                                    organizerId = currentUserId
-                                                                )
-                                                                if (res.isSuccess) {
-                                                                    reloadCircle()
-                                                                    Toast.makeText(
-                                                                        context,
-                                                                        "${member.name} marked as Failed Payment: -50 PUNDAR Points & Banned from joining other Circles.",
-                                                                        Toast.LENGTH_LONG
-                                                                    ).show()
-                                                                }
-                                                            }
-                                                        },
-                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                        modifier = Modifier.height(28.dp)
-                                                    ) {
-                                                        Text(
-                                                            "Mark Missed Payment (Ban)",
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = Color(0xFFDC2626),
-                                                            maxLines = 1,
-                                                            softWrap = false
-                                                        )
-                                                    }
                                                 }
                                             }
                                         }
@@ -3442,59 +3739,6 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                     if (idx < visibleHistory.size - 1) {
                                         HorizontalDivider(color = DetailBorder)
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // ── SOROBAN DETERMINISTIC RULE ENFORCEMENT CHECKS ───────────
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                        border = BorderStroke(1.dp, DetailBorder)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "Soroban Smart Contract Enforcement Checks",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp,
-                                color = DetailTextPrimary
-                            )
-                            validationBannerMessage?.let { msg ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFFFEF2F2),
-                                    border = BorderStroke(1.dp, Color(0xFFFECACA)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        msg,
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF991B1B),
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
-                                }
-                            }
-                            val checks = listOf(
-                                "Attempt Post-Activation Rule or Roster Revision" to "Rejected by Soroban Contract: Final terms, fixed contribution, and recipient rotation are locked at activation and cannot be revised by anyone until Circle completion.",
-                                "Attempt Custom / Partial Contribution" to "Rejected by Soroban Contract: Every member must submit the exact fixed contribution (₱${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)}).",
-                                "Attempt Premature Payout or Recipient Change" to "Rejected by Soroban Contract: Caller cannot choose or modify recipient or payout amount. Both are derived deterministically from locked Circle state."
-                            )
-                            checks.forEach { (label, msg) ->
-                                OutlinedButton(
-                                    onClick = { validationBannerMessage = msg },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, DetailBorder)
-                                ) {
-                                    Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DetailNavy)
                                 }
                             }
                         }

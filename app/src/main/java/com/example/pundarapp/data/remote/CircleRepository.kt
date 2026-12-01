@@ -107,6 +107,11 @@ object CircleRepository {
                 payoutFrequencyValue = (data["payoutFrequencyValue"] as? Number)?.toInt() ?: 1,
                 payoutFrequencyUnit = data["payoutFrequencyUnit"] as? String ?: "Months",
                 maxMembers = (data["maxMembers"] as? Number)?.toInt() ?: members.size.coerceAtLeast(2),
+                cycleStartDate = data["cycleStartDate"] as? String ?: "",
+                cycleEndDate = data["cycleEndDate"] as? String ?: "",
+                startDateMillis = (data["startDateMillis"] as? Number)?.toLong() ?: 0L,
+                endDateMillis = (data["endDateMillis"] as? Number)?.toLong() ?: 0L,
+                firstPayoutDateMillis = (data["firstPayoutDateMillis"] as? Number)?.toLong() ?: 0L,
                 currentRecipientIndex = (data["currentRecipientIndex"] as? Number)?.toInt() ?: 0,
                 payoutOrderType = data["payoutOrderType"] as? String ?: "Deterministic Fixed Rotation",
                 lifecycleStatus = lifecycleStatus,
@@ -148,6 +153,11 @@ object CircleRepository {
             "maxMembers" to circle.members.size,
             "payoutFrequencyValue" to circle.payoutFrequencyValue,
             "payoutFrequencyUnit" to circle.payoutFrequencyUnit,
+            "cycleStartDate" to circle.cycleStartDate,
+            "cycleEndDate" to circle.cycleEndDate,
+            "startDateMillis" to circle.startDateMillis,
+            "endDateMillis" to circle.endDateMillis,
+            "firstPayoutDateMillis" to circle.firstPayoutDateMillis,
             "currentRecipientIndex" to circle.currentRecipientIndex,
             "payoutOrderType" to circle.payoutOrderType,
             "lifecycleStatus" to circle.lifecycleStatus,
@@ -353,12 +363,14 @@ object CircleRepository {
         // 3. Merge all copies so every member's acceptance/decline/payment is reflected
         val merged = mergeCircleStates(copies, uid)
         if (merged != null) {
-            localCirclesCache[circleId] = merged
-            return merged
+            val enforced = enforceSystemAutoBansIfOverdue(merged)
+            localCirclesCache[circleId] = enforced
+            return enforced
         }
 
-        return localCirclesCache[circleId]
+        val cached = localCirclesCache[circleId]
             ?: com.example.pundarapp.ui.data.AppState.circles.find { it.id == circleId }
+        return if (cached != null) enforceSystemAutoBansIfOverdue(cached) else null
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -1072,10 +1084,7 @@ object CircleRepository {
                 txHash = "ADD-MEMBER-V$nextVersion"
             )
 
-            val updatedCircle = circle.copy(
-                members = updatedMembers,
-                memberCount = updatedMembers.size,
-                maxMembers = updatedMembers.size,
+            val updatedCircle = circle.withRecomputedSchedule(newMembers = updatedMembers).copy(
                 targetAmount = newTarget,
                 termsVersion = nextVersion,
                 lifecycleStatus = nextLifecycle,
@@ -1228,10 +1237,7 @@ object CircleRepository {
                 txHash = "REVISED-TERMS-V$nextVersion"
             )
 
-            val updatedCircle = circle.copy(
-                members = reindexedMembers,
-                memberCount = reindexedMembers.size,
-                maxMembers = reindexedMembers.size,
+            val updatedCircle = circle.withRecomputedSchedule(newMembers = reindexedMembers).copy(
                 targetAmount = newTarget,
                 termsVersion = nextVersion,
                 lifecycleStatus = if (allAccepted) "READY_TO_ACTIVATE" else "AWAITING_ACCEPTANCE",
@@ -1294,7 +1300,9 @@ object CircleRepository {
         organizerId: String,
         newContributionAmount: Double,
         newScheduleText: String,
-        reversePayoutOrder: Boolean = false
+        reversePayoutOrder: Boolean = false,
+        newFrequencyValue: Int? = null,
+        newFrequencyUnit: String? = null
     ): Result<Circle> {
         return try {
             val circle = getCircleById(circleId, organizerId)
@@ -1314,6 +1322,17 @@ object CircleRepository {
                 listOf(org) + circle.members.drop(1).reversed()
             } else {
                 circle.members
+            }
+
+            val resolvedFreqVal = newFrequencyValue ?: when {
+                newScheduleText.contains("Bi-weekly", ignoreCase = true) -> 14
+                newScheduleText.contains("Month", ignoreCase = true) -> 1
+                else -> Regex("(\\d+)").find(newScheduleText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: circle.payoutFrequencyValue
+            }
+            val resolvedFreqUnit = newFrequencyUnit ?: when {
+                newScheduleText.contains("Month", ignoreCase = true) -> "Months"
+                else -> "Days"
             }
 
             val nextVersion = circle.termsVersion + 1
@@ -1340,11 +1359,14 @@ object CircleRepository {
                 txHash = "REVISED-TERMS-V$nextVersion"
             )
 
-            val updatedCircle = circle.copy(
+            val updatedCircle = circle.withRecomputedSchedule(
+                newMembers = updatedMembers,
+                freqVal = resolvedFreqVal,
+                freqUnit = resolvedFreqUnit,
+                newTargetDate = newScheduleText
+            ).copy(
                 contributionPerMonth = newContributionAmount,
-                targetDate = newScheduleText,
                 targetAmount = newTarget,
-                members = updatedMembers,
                 termsVersion = nextVersion,
                 lifecycleStatus = "AWAITING_ACCEPTANCE",
                 isActive = false,
@@ -1538,6 +1560,42 @@ object CircleRepository {
             Log.e(TAG, "recordMemberContribution failed", e)
             Result.failure(e)
         }
+    }
+
+    /**
+     * System-driven automatic ban enforcement: when an ACTIVE Circle passes its current round's
+     * shared contribution due date, the system (never the admin manually) automatically marks all
+     * unpaid members as OVERDUE, applies -50 standing points, bans them from joining other Circles,
+     * and notifies them.
+     */
+    suspend fun enforceSystemAutoBansIfOverdue(circle: Circle): Circle {
+        val checked = circle.enforceAutomaticMissedPaymentBans()
+        if (checked == circle) return circle
+
+        updateCircle(checked)
+        val newlyBanned = checked.members.filterIndexed { idx, m ->
+            m.status == ContributionStatus.OVERDUE &&
+                circle.members.getOrNull(idx)?.status == ContributionStatus.PENDING
+        }
+        newlyBanned.forEach { target ->
+            if (target.userId.isNotBlank()) {
+                AuthRepository.updateUserCircleStanding(
+                    phoneOrId = target.userId,
+                    scoreDelta = com.example.pundarapp.ui.data.CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY,
+                    setBanned = true,
+                    banReason = "Auto-banned by system for missing Round ${circle.currentRound} due date (${circle.currentRoundContributionDueFormatted}) in ${circle.name}"
+                )
+                runCatching {
+                    NotificationRepository.sendNotification(
+                        userId = target.userId,
+                        title = "Automatic Circle Restriction",
+                        message = "You missed the Round ${circle.currentRound} contribution due date (${circle.currentRoundContributionDueFormatted}) for '${circle.name}'. The system automatically deducted 50 PUNDAR standing points and restricted Circle access.",
+                        kind = "CIRCLE"
+                    )
+                }
+            }
+        }
+        return checked
     }
 
     /**

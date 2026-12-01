@@ -77,6 +77,9 @@ data class Circle(
     val penaltyEnabled: Boolean = false,
     val cycleStartDate: String = "",
     val cycleEndDate: String = "",
+    val startDateMillis: Long = 0L,
+    val endDateMillis: Long = 0L,
+    val firstPayoutDateMillis: Long = 0L,
     val currentRecipientIndex: Int = 0,
     val payoutOrderType: String = "Deterministic Fixed Rotation",
     // ── SOW Deterministic Circle Lifecycle Fields ──
@@ -109,6 +112,206 @@ data class Circle(
     @get:com.google.firebase.firestore.Exclude
     val currentRoundRecipient: CircleMember? get() =
         members.find { it.payoutRound == currentRound } ?: members.getOrNull(currentRound - 1)
+
+    @get:com.google.firebase.firestore.Exclude
+    val cycleDurationSeconds: Long
+        get() {
+            val v = payoutFrequencyValue.coerceAtLeast(1).toLong()
+            return when {
+                payoutFrequencyUnit.equals("Months", ignoreCase = true) -> v * 30L * 86_400L
+                payoutFrequencyUnit.equals("Weeks", ignoreCase = true) -> v * 7L * 86_400L
+                else -> v * 86_400L
+            }
+        }
+
+    fun computeRoundLocalDate(
+        roundNumber: Int,
+        freqVal: Int = payoutFrequencyValue,
+        freqUnit: String = payoutFrequencyUnit
+    ): java.time.LocalDate {
+        val zone = java.time.ZoneId.systemDefault()
+        val baseDate = if (startDateMillis > 0L) {
+            java.time.Instant.ofEpochMilli(startDateMillis).atZone(zone).toLocalDate()
+        } else {
+            java.time.LocalDate.now()
+        }
+        val r = roundNumber.coerceAtLeast(1).toLong()
+        val v = freqVal.coerceAtLeast(1).toLong()
+        return when {
+            freqUnit.equals("Months", ignoreCase = true) -> baseDate.plusMonths(r * v)
+            freqUnit.equals("Weeks", ignoreCase = true) -> baseDate.plusDays(r * v * 7L)
+            else -> baseDate.plusDays(r * v)
+        }
+    }
+
+    /**
+     * Returns the exact formatted calendar payout date (e.g. "Dec 11, 2026") for a given slot/round,
+     * falling back to deterministic calendar computation if the stored string is blank.
+     */
+    fun exactPayoutDateForSlot(roundNumber: Int, existingPayoutDate: String = ""): String {
+        val trimmed = existingPayoutDate.trim()
+        if (trimmed.isNotBlank() && trimmed.any { it.isDigit() }) {
+            return trimmed
+        }
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)
+        return computeRoundLocalDate(roundNumber.coerceAtLeast(1)).format(fmt)
+    }
+
+    /**
+     * Finds the logged-in participant's own CircleMember entry in this Circle.
+     */
+    fun findCurrentUserMember(currentUserId: String, currentUserName: String = ""): CircleMember? {
+        return members.find { m ->
+            m.isYou ||
+                (currentUserId.isNotBlank() && m.userId.equals(currentUserId, ignoreCase = true)) ||
+                (currentUserName.isNotBlank() && m.name.equals(currentUserName, ignoreCase = true))
+        }
+    }
+
+    /**
+     * Recomputes each participating member's scheduled payout date (`Round 1..M`) and the Circle's
+     * `firstPayoutDateMillis`, `endDateMillis`, and `cycleEndDate` based on the EXACT number of
+     * participating members (`newMembers.size`) and release interval (`Bi-weekly`, `Monthly`, or `Custom Days`).
+     */
+    fun withRecomputedSchedule(
+        newMembers: List<CircleMember> = members,
+        freqVal: Int = payoutFrequencyValue,
+        freqUnit: String = payoutFrequencyUnit,
+        newTargetDate: String = targetDate
+    ): Circle {
+        val zone = java.time.ZoneId.systemDefault()
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)
+        val startLocal = if (startDateMillis > 0L) {
+            java.time.Instant.ofEpochMilli(startDateMillis).atZone(zone).toLocalDate()
+        } else {
+            java.time.LocalDate.now()
+        }
+        val effectiveStartMs = if (startDateMillis > 0L) {
+            startDateMillis
+        } else {
+            startLocal.atStartOfDay(zone).toInstant().toEpochMilli()
+        }
+        val count = newMembers.size.coerceAtLeast(1)
+        val scheduledMembers = newMembers.mapIndexed { idx, m ->
+            val r = idx + 1
+            val rDate = when {
+                freqUnit.equals("Months", ignoreCase = true) -> startLocal.plusMonths(r.toLong() * freqVal.coerceAtLeast(1))
+                freqUnit.equals("Weeks", ignoreCase = true) -> startLocal.plusDays(r.toLong() * freqVal.coerceAtLeast(1) * 7L)
+                else -> startLocal.plusDays(r.toLong() * freqVal.coerceAtLeast(1))
+            }
+            m.copy(
+                payoutRound = r,
+                payoutDate = rDate.format(fmt)
+            )
+        }
+        val r1Date = when {
+            freqUnit.equals("Months", ignoreCase = true) -> startLocal.plusMonths(freqVal.coerceAtLeast(1).toLong())
+            freqUnit.equals("Weeks", ignoreCase = true) -> startLocal.plusDays(freqVal.coerceAtLeast(1).toLong() * 7L)
+            else -> startLocal.plusDays(freqVal.coerceAtLeast(1).toLong())
+        }
+        val endLocal = when {
+            freqUnit.equals("Months", ignoreCase = true) -> startLocal.plusMonths(count.toLong() * freqVal.coerceAtLeast(1))
+            freqUnit.equals("Weeks", ignoreCase = true) -> startLocal.plusDays(count.toLong() * freqVal.coerceAtLeast(1) * 7L)
+            else -> startLocal.plusDays(count.toLong() * freqVal.coerceAtLeast(1))
+        }
+        val r1Millis = r1Date.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
+        val endMillis = endLocal.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
+
+        return copy(
+            members = scheduledMembers,
+            memberCount = scheduledMembers.size,
+            maxMembers = scheduledMembers.size,
+            payoutFrequencyValue = freqVal.coerceAtLeast(1),
+            payoutFrequencyUnit = freqUnit,
+            targetDate = newTargetDate,
+            cycleStartDate = cycleStartDate.ifBlank { startLocal.format(fmt) },
+            cycleEndDate = endLocal.format(fmt),
+            startDateMillis = effectiveStartMs,
+            firstPayoutDateMillis = r1Millis,
+            endDateMillis = endMillis
+        )
+    }
+
+    /**
+     * Returns the shared contribution due-date timestamp (end-of-day) for the active round.
+     * Every participating member in the current round shares this exact same contribution due date,
+     * while each member's payout date (`member.payoutDate`) is specific to their assigned payout round.
+     */
+    @get:com.google.firebase.firestore.Exclude
+    val currentRoundContributionDueMillis: Long
+        get() {
+            if (startDateMillis <= 0L) return 0L
+            val count = members.size.coerceAtLeast(1)
+            // If explicit firstPayoutDateMillis & endDateMillis are set cleanly, use exact interval if unit is Months/Days/Weeks
+            if (firstPayoutDateMillis >= startDateMillis && currentRound <= 1) {
+                return firstPayoutDateMillis
+            }
+            if (endDateMillis > firstPayoutDateMillis && firstPayoutDateMillis >= startDateMillis && count > 1 &&
+                !payoutFrequencyUnit.equals("Months", ignoreCase = true)
+            ) {
+                val step = (endDateMillis - firstPayoutDateMillis) / (count - 1)
+                return firstPayoutDateMillis + step * (currentRound - 1)
+            }
+            val zone = java.time.ZoneId.systemDefault()
+            val rDate = computeRoundLocalDate(currentRound)
+            return rDate.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
+        }
+
+    @get:com.google.firebase.firestore.Exclude
+    val currentRoundContributionDueFormatted: String
+        get() {
+            val dueMs = currentRoundContributionDueMillis
+            if (dueMs > 0L) {
+                return java.text.SimpleDateFormat("MMM dd, yyyy", java.util.Locale.US).format(java.util.Date(dueMs))
+            }
+            return currentRoundRecipient?.payoutDate?.ifBlank { "Scheduled cycle due date" } ?: "Scheduled cycle due date"
+        }
+
+    /**
+     * System-level automatic enforcement: if the active round's contribution due date has passed
+     * and any member has not paid, the SYSTEM (not the admin) automatically marks them OVERDUE,
+     * deducts 50 off-chain standing points, bans them from joining other Circles, and logs the event.
+     */
+    fun enforceAutomaticMissedPaymentBans(nowMillis: Long = System.currentTimeMillis()): Circle {
+        if (lifecycleStatus != "ACTIVE") return this
+        val dueMs = currentRoundContributionDueMillis
+        if (dueMs <= 0L || nowMillis <= dueMs) return this
+
+        val overdueUnpaid = members.filter { it.status == ContributionStatus.PENDING }
+        if (overdueUnpaid.isEmpty()) return this
+
+        val newRecords = mutableListOf<CircleTransactionRecord>()
+        val updatedMembers = members.map { m ->
+            if (m.status == ContributionStatus.PENDING) {
+                val penalizedScore = (m.pundarScore + CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY).coerceAtLeast(300)
+                newRecords.add(
+                    CircleTransactionRecord(
+                        id = "ctx_autofail_${nowMillis}_${m.userId.takeLast(4)}",
+                        type = "FAILED_PAYMENT",
+                        title = "System Auto-Ban: Missed Round $currentRound Due Date (${CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY} Pts)",
+                        memberName = m.name,
+                        memberPhone = m.userId,
+                        roundNumber = currentRound,
+                        amount = contributionPerMonth,
+                        currency = currency,
+                        status = "FAILED",
+                        txHash = "AUTO-BAN-R$currentRound-${m.userId.takeLast(4)}",
+                        timestamp = nowMillis
+                    )
+                )
+                m.copy(
+                    status = ContributionStatus.OVERDUE,
+                    isBanned = true,
+                    pundarScore = penalizedScore
+                )
+            } else m
+        }
+
+        return copy(
+            members = updatedMembers,
+            transactionHistory = newRecords + transactionHistory
+        )
+    }
 
     fun applyMemberTermsResponse(userId: String, accept: Boolean, forTermsVersion: Int): Result<Circle> {
         if (lifecycleStatus == "ACTIVE" || lifecycleStatus == "COMPLETED") {

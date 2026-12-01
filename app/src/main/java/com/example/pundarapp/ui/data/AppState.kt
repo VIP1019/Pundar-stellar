@@ -129,17 +129,13 @@ object AppState {
             }
         }
 
-        if (recordActivity) {
-            val statusLabel = when (bill.status) {
-                BillStatus.SETTLED -> "Paid"
-                BillStatus.PARTIAL -> "Partial"
-                BillStatus.PENDING -> "Pending"
-            }
+        // Only record a HomeActivity transaction once the bill is actually PAID (SETTLED)
+        if (recordActivity && bill.status == BillStatus.SETTLED) {
             addHomeActivity(
                 HomeActivity(
                     icon = "payment",
                     title = bill.name,
-                    subtitle = "$statusLabel • ${bill.memberCount} members",
+                    subtitle = "Paid • ${bill.memberCount} members",
                     amount = "-₱ ${String.format("%,.2f", bill.yourShare)}",
                     isPositive = false,
                     module = "Pay",
@@ -149,7 +145,7 @@ object AppState {
         }
     }
 
-    fun settleBill(billId: String) {
+    fun settleBill(billId: String, txHash: String = "") {
         val index = bills.indexOfFirst { it.id == billId }
         if (index >= 0) {
             val old = bills[index]
@@ -158,20 +154,24 @@ object AppState {
             val shareXlm = phpToXlm(old.yourShare)
             updateWalletBalance((walletBalance.value - shareXlm).coerceAtLeast(0.0))
             bills[index] = old.copy(status = BillStatus.SETTLED)
-            // Record as home activity
-            addHomeActivity(
-                HomeActivity(
-                    icon = "payment",
-                    title = old.name,
-                    subtitle = "Bill settled",
-                    amount = "-₱ ${String.format("%,.2f", old.yourShare)}",
-                    isPositive = false,
-                    module = "Pay"
-                )
+            // Record as home activity with verifiable Stellar Testnet hash when available
+            val settledActivity = HomeActivity(
+                icon = "payment",
+                title = old.name,
+                subtitle = if (txHash.isNotBlank()) "Bill settled on Stellar Testnet (${String.format(Locale.US, "%,.4f", shareXlm)} XLM)" else "Bill settled",
+                amount = "-₱ ${String.format("%,.2f", old.yourShare)}",
+                isPositive = false,
+                module = "Pay",
+                referenceId = txHash.ifBlank { old.id }
             )
+            addHomeActivity(settledActivity)
             scope.launch {
                 if (AuthRepository.isUserLoggedIn()) {
                     PayRepository.createBill(bills[index])
+                    val uid = AuthRepository.getCurrentUserId()
+                    if (!uid.isNullOrBlank()) {
+                        HomeRepository.createActivity(uid, settledActivity)
+                    }
                 }
             }
         }
@@ -214,6 +214,28 @@ object AppState {
         val currentPhone = AuthRepository.getCurrentUserPhone().ifBlank { AuthRepository.getCurrentUserId().orEmpty() }
         val currentName = AuthRepository.getCurrentUserName()
         val currentInitials = AuthRepository.getCurrentUserInitials()
+
+        // Remove any legacy pending non-transactions from homeActivities — only PAID transactions belong in activity feeds
+        homeActivities.removeAll { act ->
+            act.subtitle.trim().startsWith("Pending", ignoreCase = true)
+        }
+
+        // Remove any legacy Receive-QR single-payer entries that were mistakenly added as self-obligations
+        val invalidSelfReceiveBills = bills.filter { b ->
+            b.status != BillStatus.SETTLED &&
+                (b.members.any { it.name == "Payer" } ||
+                    (b.memberCount <= 1 && b.members.any { it.name.startsWith("You (") }))
+        }
+        if (invalidSelfReceiveBills.isNotEmpty()) {
+            val invalidIds = invalidSelfReceiveBills.map { it.id }.toSet()
+            bills.removeAll { it.id in invalidIds }
+            scope.launch {
+                val db = com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                invalidIds.forEach { id ->
+                    runCatching { db.collection("group_bills").document(id).delete().await() }
+                }
+            }
+        }
 
         // Reconcile any duplicate pair where a pending categorized bill (e.g. WiFi) and a
         // recipient-named settled bill (e.g. Reyny Mabeza) exist for the same transaction
@@ -1180,6 +1202,8 @@ object AppState {
     }
 
     fun addHomeActivity(activity: HomeActivity) {
+        // Never record an unpaid/pending request as a completed transaction in Recent Activity
+        if (activity.subtitle.trim().startsWith("Pending", ignoreCase = true)) return
         val old = homeActivities.toMutableList()
         val normalizedNewAmt = activity.amount.replace(" ", "")
         val alreadyExists = old.any { existing ->
@@ -1244,9 +1268,42 @@ object AppState {
     // ── BRIDGE ──────────────────────────────────────────────────────
     fun realBridgeFunding(amount: Double, onResult: (Result<String>) -> Unit) {
         scope.launch {
-            kotlinx.coroutines.delay(1500)
-            onResult(Result.success("Success: $amount PHP bridged to XLM"))
-            refreshWalletBalance()
+            val pk = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
+            val xlmAmt = phpToXlm(amount).coerceAtLeast(0.0001)
+            val stroops = Stroops.fromXlmString(String.format(Locale.US, "%.7f", xlmAmt)) ?: 100_000L
+            val payRes = PayStellarClient.creditTestnetWalletViaFriendbotBridge(
+                destinationPublicKey = pk,
+                amountStroops = stroops,
+                memo = "PUNDAR Bridge CashIn"
+            )
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                when (payRes) {
+                    is com.example.pundarapp.data.stellar.PaymentResult.Success -> {
+                        refreshWalletBalance()
+                        val act = HomeActivity(
+                            icon = "account_balance_wallet",
+                            title = "Bridge Cash In",
+                            subtitle = "Credited ${String.format(Locale.US, "%,.2f", xlmAmt)} XLM on Stellar Testnet",
+                            amount = "+₱${String.format(Locale.US, "%,.2f", amount)}",
+                            isPositive = true,
+                            module = "Wallet",
+                            referenceId = payRes.hash
+                        )
+                        addHomeActivity(act)
+                        scope.launch {
+                            AuthRepository.getCurrentUserId()?.let { HomeRepository.createActivity(it, act) }
+                        }
+                        onResult(Result.success("Credited ${String.format(Locale.US, "%,.2f", xlmAmt)} XLM on Stellar Testnet (Tx: ${payRes.hash.take(10)}...)"))
+                    }
+                    is com.example.pundarapp.data.stellar.PaymentResult.Failure -> {
+                        onResult(Result.failure(Exception(payRes.message)))
+                    }
+                    is com.example.pundarapp.data.stellar.PaymentResult.Unknown -> {
+                        refreshWalletBalance()
+                        onResult(Result.failure(Exception("Stellar Testnet timed out; check wallet balance.")))
+                    }
+                }
+            }
         }
     }
 

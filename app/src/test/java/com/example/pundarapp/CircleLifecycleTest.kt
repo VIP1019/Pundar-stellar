@@ -317,4 +317,124 @@ class CircleLifecycleTest {
         assertEquals(12, clauses.size)
         assertTrue(clauses.none { it.description.contains("randomized", ignoreCase = true) })
     }
+
+    @Test
+    fun `shared round contribution due date and automatic system ban enforcement`() {
+        val start = 1_796_000_000_000L
+        val round1Due = start + 14L * 86_400_000L
+        val end = start + 28L * 86_400_000L
+
+        var circle = sampleProposal().copy(
+            startDateMillis = start,
+            firstPayoutDateMillis = round1Due,
+            endDateMillis = end,
+            members = listOf(
+                sampleProposal().members[0].copy(payoutDate = "Dec 15, 2026"),
+                sampleProposal().members[1].copy(payoutDate = "Dec 29, 2026"),
+                sampleProposal().members[2].copy(payoutDate = "Jan 12, 2027")
+            )
+        )
+            .applyMemberTermsResponse("09170000002", true, 1).getOrThrow()
+            .applyMemberTermsResponse("09170000003", true, 1).getOrThrow()
+            .applyActivation("09170000001", 10L, "TX_ACT", StellarWalletManager.CIRCLE_CONTRACT_ID).getOrThrow()
+
+        // All members share the exact same Round 1 contribution due date, while payout dates differ
+        assertEquals(round1Due, circle.currentRoundContributionDueMillis)
+        assertEquals("Dec 15, 2026", circle.members[0].payoutDate)
+        assertEquals("Dec 29, 2026", circle.members[1].payoutDate)
+        assertEquals("Jan 12, 2027", circle.members[2].payoutDate)
+
+        // Alice pays before due date
+        circle = circle.applyMemberContribution("09170000001", 50.0, "TX_PAID_ALICE").getOrThrow()
+
+        // Before due date: system auto-ban does NOT trigger
+        val beforeDue = circle.enforceAutomaticMissedPaymentBans(nowMillis = round1Due - 1000L)
+        assertEquals(ContributionStatus.PENDING, beforeDue.members[1].status)
+        assertFalse(beforeDue.members[1].isBanned)
+
+        // After due date: system automatically bans unpaid members (Bob & Charlie), leaves Alice untouched
+        val afterDue = circle.enforceAutomaticMissedPaymentBans(nowMillis = round1Due + 1000L)
+        assertEquals(ContributionStatus.PAID, afterDue.members[0].status)
+        assertFalse(afterDue.members[0].isBanned)
+        assertEquals(ContributionStatus.OVERDUE, afterDue.members[1].status)
+        assertTrue(afterDue.members[1].isBanned)
+        assertEquals(750, afterDue.members[1].pundarScore)
+        assertEquals(ContributionStatus.OVERDUE, afterDue.members[2].status)
+        assertTrue(afterDue.members[2].isBanned)
+    }
+
+    @Test
+    fun `custom days, bi-weekly, and monthly schedules compute exact dates for exact participant count`() {
+        val zone = java.time.ZoneId.systemDefault()
+        val startLocal = java.time.LocalDate.of(2026, 12, 1)
+        val startMs = startLocal.atStartOfDay(zone).toInstant().toEpochMilli()
+
+        val baseCircle = sampleProposal().copy(
+            startDateMillis = startMs,
+            cycleStartDate = "Dec 1, 2026"
+        )
+
+        // 1. Custom 10 Days with 3 participants -> Round 1: Dec 11, Round 2: Dec 21, Round 3 (End): Dec 31
+        val custom10 = baseCircle.withRecomputedSchedule(
+            freqVal = 10,
+            freqUnit = "Days",
+            newTargetDate = "Every 10 days"
+        )
+        assertEquals(10L * 86_400L, custom10.cycleDurationSeconds)
+        assertEquals(3, custom10.memberCount)
+        assertEquals(3, custom10.maxMembers)
+        assertEquals("Dec 11, 2026", custom10.members[0].payoutDate)
+        assertEquals("Dec 21, 2026", custom10.members[1].payoutDate)
+        assertEquals("Dec 31, 2026", custom10.members[2].payoutDate)
+        assertEquals("Dec 31, 2026", custom10.cycleEndDate)
+
+        // Adding a 4th participant dynamically extends contract end to Round 4 (+40 days = Jan 10, 2027)
+        val fourthMember = CircleMember(
+            userId = "09170000004",
+            name = "Diana",
+            initials = "DI",
+            payoutRound = 4,
+            acceptanceStatus = "PENDING"
+        )
+        val custom10Four = custom10.withRecomputedSchedule(
+            newMembers = custom10.members + fourthMember,
+            freqVal = 10,
+            freqUnit = "Days",
+            newTargetDate = "Every 10 days"
+        )
+        assertEquals(4, custom10Four.memberCount)
+        assertEquals("Jan 10, 2027", custom10Four.members[3].payoutDate)
+        assertEquals("Jan 10, 2027", custom10Four.cycleEndDate)
+
+        // 2. Bi-weekly (14 Days) with 3 participants -> Dec 15, Dec 29, Jan 12, 2027
+        val biWeekly = baseCircle.withRecomputedSchedule(
+            freqVal = 14,
+            freqUnit = "Days",
+            newTargetDate = "Bi-weekly (Every 14 days)"
+        )
+        assertEquals(14L * 86_400L, biWeekly.cycleDurationSeconds)
+        assertEquals("Dec 15, 2026", biWeekly.members[0].payoutDate)
+        assertEquals("Dec 29, 2026", biWeekly.members[1].payoutDate)
+        assertEquals("Jan 12, 2027", biWeekly.members[2].payoutDate)
+        assertEquals("Jan 12, 2027", biWeekly.cycleEndDate)
+
+        // 3. Monthly (1 Month) with 3 participants -> Jan 1, 2027, Feb 1, 2027, Mar 1, 2027
+        val monthly = baseCircle.withRecomputedSchedule(
+            freqVal = 1,
+            freqUnit = "Months",
+            newTargetDate = "Monthly (Every 1 month)"
+        )
+        assertEquals(30L * 86_400L, monthly.cycleDurationSeconds)
+        assertEquals("Jan 1, 2027", monthly.members[0].payoutDate)
+        assertEquals("Feb 1, 2027", monthly.members[1].payoutDate)
+        assertEquals("Mar 1, 2027", monthly.members[2].payoutDate)
+        assertEquals("Mar 1, 2027", monthly.cycleEndDate)
+
+        // 4. Current participant ("You") lookup and exact payout date resolution (even if stored payoutDate is blank)
+        val bobMember = custom10.findCurrentUserMember("09170000002", "Bob")
+        assertNotNull(bobMember)
+        assertEquals(2, bobMember!!.payoutRound)
+        assertEquals("Dec 21, 2026", custom10.exactPayoutDateForSlot(bobMember.payoutRound, bobMember.payoutDate))
+        assertEquals("Dec 21, 2026", custom10.exactPayoutDateForSlot(2, ""))
+    }
 }

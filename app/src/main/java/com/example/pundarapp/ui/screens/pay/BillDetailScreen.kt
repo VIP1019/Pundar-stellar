@@ -127,7 +127,7 @@ fun BillDetailScreen(billId: String, navController: NavController) {
                                     memo = "Settle: ${bill.name}".take(28)
                                 )) {
                                     is PaymentResult.Success -> {
-                                        AppState.settleBill(bill.id)
+                                        AppState.settleBill(bill.id, txHash = res.hash)
                                         AppState.refreshWalletBalance()
                                         isSettling = false
                                         showPinDialog = false

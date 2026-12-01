@@ -196,64 +196,8 @@ fun ReceiveMoneyScreen(navController: NavController) {
                 }
             },
             onConfirm = {
-                val currentPhone = user?.phone?.takeIf { it.isNotBlank() } ?: user?.id.orEmpty()
-                val currentName = user?.name?.takeIf { it.isNotBlank() } ?: "You"
-                val currentInitials = AuthRepository.getCurrentUserInitials().ifBlank { "YO" }
-                val membersList = buildList {
-                    add(
-                        BillMember(
-                            name = "You ($currentName)",
-                            username = currentPhone,
-                            initials = currentInitials,
-                            amount = perPersonAmount
-                        )
-                    )
-                    for (i in 1..peopleJoiningCount) {
-                        add(
-                            BillMember(
-                                name = if (requestMode == 0) "Participant $i" else "Payer",
-                                username = "",
-                                initials = "P$i",
-                                amount = perPersonAmount
-                            )
-                        )
-                    }
-                }
-                val createdBill = GroupBill(
-                    id = activeBillId,
-                    name = effectiveBillTitle,
-                    totalAmount = totalAmount,
-                    memberCount = totalSplitCount,
-                    status = BillStatus.PENDING,
-                    date = "Today",
-                    yourShare = perPersonAmount,
-                    members = membersList
-                )
-                AppState.addBill(createdBill, recordActivity = false)
-
-                val activitySubtitle = if (requestMode == 0) {
-                    "Pending • $peopleJoiningCount joining + You ($totalSplitCount splitting)"
-                } else {
-                    "Pending • Single payment request"
-                }
-                val activity = HomeActivity(
-                    icon = "payment",
-                    title = effectiveBillTitle,
-                    subtitle = activitySubtitle,
-                    amount = "₱ ${String.format(Locale.US, "%,.2f", perPersonAmount)}",
-                    isPositive = false,
-                    module = "Pay",
-                    referenceId = activeBillId
-                )
-                AppState.addHomeActivity(activity)
-                scope.launch {
-                    val uid = AuthRepository.getCurrentUserId() ?: currentPhone
-                    if (uid.isNotBlank()) {
-                        HomeRepository.createActivity(uid, activity)
-                    }
-                    AppState.requestHomeRefresh()
-                }
-
+                // Generating a Receive / Split QR request is ONLY a payment request —
+                // NO transaction or self-obligation is recorded until a payer actually pays on Stellar Testnet.
                 showGenerateConfirmDialog = false
                 isQrGenerated = true
             },

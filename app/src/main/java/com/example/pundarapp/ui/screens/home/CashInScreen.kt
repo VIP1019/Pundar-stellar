@@ -32,7 +32,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import com.example.pundarapp.data.remote.AuthRepository
+import com.example.pundarapp.data.remote.HomeRepository
+import com.example.pundarapp.data.stellar.PayStellarClient
+import com.example.pundarapp.data.stellar.PaymentResult
+import com.example.pundarapp.data.stellar.Stroops
 import com.example.pundarapp.ui.components.*
 import com.example.pundarapp.ui.data.AppState
 import com.example.pundarapp.ui.data.HomeActivity
@@ -64,7 +75,10 @@ fun CashInScreen(navController: NavController) {
     var currentStep by remember { mutableStateOf(CashInStep.METHOD) }
     var selectedMethod by remember { mutableStateOf<CashInMethod?>(null) }
     var amount by remember { mutableStateOf("") }
+    val context = LocalContext.current
     var isProcessing by remember { mutableStateOf(false) }
+    var stellarTxHash by remember { mutableStateOf("") }
+    var creditedXlmAmount by remember { mutableDoubleStateOf(0.0) }
     val scope = rememberCoroutineScope()
     val refNumber = remember { "CI-${System.currentTimeMillis().toString().takeLast(8)}" }
     val timestamp = remember { System.currentTimeMillis() }
@@ -172,23 +186,26 @@ fun CashInScreen(navController: NavController) {
                                         scope.launch {
                                             val cashInAmtPhp = amount.toDoubleOrNull() ?: 0.0
                                             if (cashInAmtPhp > 0) {
-                                                // Fetch exchange rate: how many XLM you get for 1 PHP
-                                                val phpToXlmRate = com.example.pundarapp.data.remote.CurrencyApi.getPhpToXlmRate()
+                                                val txOut = executeStellarTestnetCashIn(context, cashInAmtPhp, selectedMethod?.name ?: "Testnet Bridge", refNumber)
+                                                if (txOut == null) { isProcessing = false; return@launch }
+                                                stellarTxHash = txOut.first
+                                                creditedXlmAmount = txOut.second
+                                                val phpToXlmRate = 0.0
                                                 val cashInAmtXlm = cashInAmtPhp * phpToXlmRate
                                                 
-                                                delay(800) // Small delay for UX simulation
+                                                delay(50)
 
-                                                AppState.updateWalletBalance(AppState.walletBalance.value + cashInAmtXlm)
+                                                AppState.refreshWalletBalance()
                                                 AppState.addHomeActivity(
                                                     HomeActivity(
                                                         icon = "account_balance_wallet",
                                                         title = "Cash In",
-                                                        subtitle = "via ${selectedMethod?.name ?: ""}",
+                                                        subtitle = "via ${selectedMethod?.name ?: "Testnet Bridge"} (${String.format(Locale.US, "%,.2f", creditedXlmAmount)} XLM on Stellar Testnet)",
                                                         amount = "+₱${String.format("%,.2f", cashInAmtPhp)}",
                                                         isPositive = true,
                                                         module = "Wallet",
                                                         timestamp = timestamp,
-                                                        referenceId = refNumber
+                                                        referenceId = stellarTxHash.ifBlank { refNumber }
                                                     )
                                                 )
                                                 AppState.requestHomeRefresh()
@@ -265,7 +282,13 @@ fun CashInScreen(navController: NavController) {
                 CashInStep.METHOD -> MethodSelectionView(methods, selectedMethod) { selectedMethod = it }
                 CashInStep.AMOUNT -> AmountEntryView(selectedMethod, amount) { amount = it }
                 CashInStep.CONFIRM -> ConfirmationView(selectedMethod, amount)
-                CashInStep.RECEIPT -> CashInReceiptView(selectedMethod, amount, refNumber, timestamp) { navController.navigateUp() }
+                CashInStep.RECEIPT -> CashInReceiptView(
+                    selectedMethod = selectedMethod,
+                    amount = amount,
+                    refNumber = stellarTxHash.ifBlank { refNumber },
+                    creditedXlm = creditedXlmAmount,
+                    timestamp = timestamp
+                ) { navController.navigateUp() }
                 CashInStep.INSTRUCTIONS -> InstructionsView(selectedMethod) { 
                     // Simulate Transfer
                     amount = "1000" // Mock incoming amount
@@ -915,9 +938,12 @@ private fun CashInReceiptView(
     selectedMethod: CashInMethod?,
     amount: String,
     refNumber: String,
+    creditedXlm: Double = 0.0,
     timestamp: Long,
     onDone: () -> Unit
 ) {
+    val context = LocalContext.current
+    val isOnChainHash = refNumber.length == 64 && refNumber.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
     val amt = amount.toDoubleOrNull() ?: 0.0
     val sdf = SimpleDateFormat("MMMM dd, yyyy  hh:mm a", Locale.getDefault())
     val dateStr = sdf.format(Date(timestamp))
@@ -998,6 +1024,12 @@ private fun CashInReceiptView(
                     color = PundarTheme.colors.glassSubtle)
                 ConfirmRow("Amount Credited", "₱${String.format("%,.2f", amt)}",
                     valueColor = Color(0xFF16C784))
+                if (creditedXlm > 0.0) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp),
+                        color = PundarTheme.colors.glassSubtle)
+                    ConfirmRow("Stellar Testnet Credit", "+${String.format(Locale.US, "%,.4f", creditedXlm)} XLM",
+                        valueColor = PundarTheme.colors.brandPrimary)
+                }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp),
                     color = PundarTheme.colors.glassSubtle)
                 ConfirmRow("Service Fee",
@@ -1009,22 +1041,59 @@ private fun CashInReceiptView(
                 ConfirmRow("Date & Time", dateStr)
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp),
                     color = PundarTheme.colors.glassSubtle)
-                ConfirmRow("Status", "COMPLETED", valueColor = Color(0xFF16C784))
+                ConfirmRow("Status", if (isOnChainHash) "CONFIRMED ON STELLAR TESTNET" else "COMPLETED", valueColor = Color(0xFF16C784))
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp),
                     color = PundarTheme.colors.glassMedium)
 
-                // Reference number
+                // Reference / Stellar Testnet Tx Hash
                 Column {
-                    Text("Reference Number", style = MaterialTheme.typography.labelSmall,
-                        color = PundarTheme.colors.textMuted)
+                    Text(
+                        if (isOnChainHash) "Stellar Testnet Transaction Hash" else "Reference Number",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PundarTheme.colors.textMuted
+                    )
                     Spacer(Modifier.height(4.dp))
                     SelectionContainer {
-                        Text(refNumber,
-                            style = MaterialTheme.typography.titleSmall,
+                        Text(
+                            refNumber,
+                            style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
                             color = PundarTheme.colors.brandPrimary,
                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
                         )
+                    }
+                    if (isOnChainHash) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Stellar Testnet Tx Hash", refNumber))
+                                    Toast.makeText(context, "Tx hash copied", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy Hash", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val url = "https://stellar.expert/explorer/testnet/tx/$refNumber"
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Filled.OpenInNew, null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Stellar Expert", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
@@ -1258,5 +1327,49 @@ private fun PdaxView(selectedMethod: CashInMethod?) {
         Spacer(Modifier.height(16.dp))
         Text("You will soon be able to directly cash in and trade crypto using our seamless PDAX integration.",
             style = MaterialTheme.typography.bodyMedium, color = PundarTheme.colors.textSecondary, textAlign = TextAlign.Center)
+    }
+}
+
+private suspend fun executeStellarTestnetCashIn(
+    context: Context,
+    cashInAmtPhp: Double,
+    methodName: String,
+    refNumber: String
+): Pair<String, Double>? {
+    val userPk = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
+    val cashInAmtXlm = AppState.phpToXlm(cashInAmtPhp).coerceAtLeast(0.0001)
+    val stroops = Stroops.fromXlmString(String.format(Locale.US, "%.7f", cashInAmtXlm)) ?: 100_000L
+    val payRes = PayStellarClient.creditTestnetWalletViaFriendbotBridge(
+        destinationPublicKey = userPk,
+        amountStroops = stroops,
+        memo = "CashIn $refNumber"
+    )
+    return when (payRes) {
+        is PaymentResult.Success -> {
+            val uid = AuthRepository.getCurrentUserId()
+            if (!uid.isNullOrBlank()) {
+                val remoteAct = HomeActivity(
+                    icon = "account_balance_wallet",
+                    title = "Cash In",
+                    subtitle = "via $methodName (${String.format(Locale.US, "%,.2f", cashInAmtXlm)} XLM on Stellar Testnet)",
+                    amount = "+₱${String.format(Locale.US, "%,.2f", cashInAmtPhp)}",
+                    isPositive = true,
+                    module = "Wallet",
+                    timestamp = System.currentTimeMillis(),
+                    referenceId = payRes.hash
+                )
+                runCatching { HomeRepository.createActivity(uid, remoteAct) }
+            }
+            payRes.hash to cashInAmtXlm
+        }
+        is PaymentResult.Failure -> {
+            Toast.makeText(context, payRes.message, Toast.LENGTH_LONG).show()
+            null
+        }
+        is PaymentResult.Unknown -> {
+            AppState.refreshWalletBalance()
+            Toast.makeText(context, "Stellar Testnet timed out. Pull to refresh your Home balance.", Toast.LENGTH_LONG).show()
+            null
+        }
     }
 }
