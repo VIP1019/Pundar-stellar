@@ -1656,8 +1656,13 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         .background(DetailBlue)
                                 )
                                 Spacer(Modifier.width(5.dp))
+                                val connectedKey = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
                                 Text(
-                                    text = "Stellar Testnet",
+                                    text = if (connectedKey.length >= 12) {
+                                        "Testnet • ${connectedKey.take(6)}...${connectedKey.takeLast(6)}"
+                                    } else {
+                                        "Stellar Testnet"
+                                    },
                                     fontSize = 11.sp,
                                     color = DetailTextSecondary,
                                     fontWeight = FontWeight.Medium

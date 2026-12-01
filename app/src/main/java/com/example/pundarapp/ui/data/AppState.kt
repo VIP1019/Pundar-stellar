@@ -145,20 +145,32 @@ object AppState {
         }
     }
 
-    fun settleBill(billId: String, txHash: String = "") {
+    fun settleBill(
+        billId: String,
+        txHash: String = "",
+        payerPhone: String = AuthRepository.getCurrentUserPhone(),
+        payerName: String = AuthRepository.getCurrentUserName(),
+        payerStellarKey: String = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
+    ) {
         val index = bills.indexOfFirst { it.id == billId }
         if (index >= 0) {
             val old = bills[index]
-            if (old.status == BillStatus.SETTLED) return // already settled
+            if (old.status == BillStatus.SETTLED || old.isMemberPaid(payerPhone, payerName)) return // already settled by this wallet
             // Deduct user's share from wallet (convert PHP share to XLM)
             val shareXlm = phpToXlm(old.yourShare)
             updateWalletBalance((walletBalance.value - shareXlm).coerceAtLeast(0.0))
-            bills[index] = old.copy(status = BillStatus.SETTLED)
+            val locallyUpdated = old.applyMemberSettlement(
+                payerPhone = payerPhone,
+                payerStellarKey = payerStellarKey,
+                txHash = txHash,
+                payerName = payerName
+            )
+            bills[index] = locallyUpdated
             // Record as home activity with verifiable Stellar Testnet hash when available
             val settledActivity = HomeActivity(
                 icon = "payment",
                 title = old.name,
-                subtitle = if (txHash.isNotBlank()) "Bill settled on Stellar Testnet (${String.format(Locale.US, "%,.4f", shareXlm)} XLM)" else "Bill settled",
+                subtitle = if (txHash.isNotBlank()) "Bill share settled on Stellar Testnet (${String.format(Locale.US, "%,.4f", shareXlm)} XLM)" else "Bill share settled",
                 amount = "-₱ ${String.format("%,.2f", old.yourShare)}",
                 isPositive = false,
                 module = "Pay",
@@ -167,7 +179,21 @@ object AppState {
             addHomeActivity(settledActivity)
             scope.launch {
                 if (AuthRepository.isUserLoggedIn()) {
-                    PayRepository.createBill(bills[index])
+                    val synced = PayRepository.recordMemberSettlement(
+                        billId = billId,
+                        payerPhone = payerPhone,
+                        payerName = payerName,
+                        payerStellarKey = payerStellarKey,
+                        txHash = txHash
+                    )
+                    if (synced != null) {
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            val idx = bills.indexOfFirst { it.id == billId }
+                            if (idx >= 0) bills[idx] = synced
+                        }
+                    } else {
+                        PayRepository.createBill(locallyUpdated, sendInvitations = false)
+                    }
                     val uid = AuthRepository.getCurrentUserId()
                     if (!uid.isNullOrBlank()) {
                         HomeRepository.createActivity(uid, settledActivity)
@@ -1498,9 +1524,7 @@ object AppState {
             prefs?.edit()?.remove("portfolio_value_$phone")?.apply()
         }
         bills.clear()
-        bills.addAll(SampleData.recentBills)
         circles.clear()
-        circles.addAll(SampleData.circles)
         pendingInvitation.value = null
         pendingJoinRequests.clear()
         portfolio.value = SampleData.portfolio
@@ -1509,10 +1533,24 @@ object AppState {
         recentNotifications.clear()
         unreadCountState.intValue = 0
         homeActivities.clear()
-        homeActivities.addAll(SampleData.homeActivities)
         walletBalance.value = 0.0
         pendingQrPayload.value = null
         homeRefreshTrigger.intValue = 0
+    }
+
+    fun syncAuthenticatedWalletSession(phone: String, fallbackBalance: Double = 0.0) {
+        bills.clear()
+        circles.clear()
+        homeActivities.clear()
+        pendingInvitation.value = null
+        pendingJoinRequests.clear()
+        loadUserBalance(phone, fallbackBalance)
+        refreshWalletBalance()
+        refreshBills()
+        refreshCircles()
+        refreshUnifiedRequests()
+        refreshNotifications()
+        loadHomeActivities(phone)
     }
 }
 

@@ -1,6 +1,8 @@
 package com.example.pundarapp.ui.screens.pay
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -12,10 +14,12 @@ import android.widget.Toast
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,12 +47,18 @@ fun BillDetailScreen(billId: String, navController: NavController) {
     val bill = AppState.bills.find { it.id == billId }
         ?: run { navController.navigateUp(); return }
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val walletBalance = AppState.walletBalance.value
     val exchangeRate = AppState.getPhpRate()
     val totalXlm = bill.totalAmount / exchangeRate
     val yourShareXlm = bill.yourShare / exchangeRate
     val canAffordSettle = walletBalance >= yourShareXlm
+
+    val connectedWalletKey = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
+    val myPhone = AuthRepository.getCurrentUserPhone()
+    val myName = AuthRepository.getCurrentUserName()
+    val hasCurrentUserPaid = bill.status == BillStatus.SETTLED || bill.isMemberPaid(myPhone, myName)
 
     var showPinDialog by remember { mutableStateOf(false) }
     var mpinInput by remember { mutableStateOf("") }
@@ -96,22 +106,30 @@ fun BillDetailScreen(billId: String, navController: NavController) {
                                     mpinInput = ""
                                     return@launch
                                 }
-                                val myPhone = AuthRepository.getCurrentUserPhone()
-                                val myName = AuthRepository.getCurrentUserName()
-                                val counterpartyUsername = bill.members
-                                    .firstOrNull {
-                                        !it.name.equals("You", true) &&
-                                            !it.name.equals(myName, true) &&
-                                            it.username.removePrefix("@") != myPhone &&
-                                            it.username.isNotBlank()
+                                val counterpartyKey = when {
+                                    PayStellarClient.isValidStellarPublicKey(bill.recipientStellarKey) &&
+                                        !bill.recipientStellarKey.equals(connectedWalletKey, ignoreCase = true) ->
+                                        bill.recipientStellarKey
+                                    PayStellarClient.isValidStellarPublicKey(bill.creatorStellarKey) &&
+                                        !bill.creatorStellarKey.equals(connectedWalletKey, ignoreCase = true) ->
+                                        bill.creatorStellarKey
+                                    else -> {
+                                        val counterpartyUsername = bill.members
+                                            .firstOrNull {
+                                                !it.name.equals("You", true) &&
+                                                    !it.name.equals(myName, true) &&
+                                                    it.username.removePrefix("@") != myPhone &&
+                                                    it.username.isNotBlank()
+                                            }
+                                            ?.username
+                                            ?.removePrefix("@")
+                                        counterpartyUsername?.let { uname ->
+                                            if (PayStellarClient.isValidStellarPublicKey(uname)) uname
+                                            else AuthRepository.findRegisteredUser(uname)?.stellarPublicKey
+                                        }?.takeIf { PayStellarClient.isValidStellarPublicKey(it) }
+                                            ?: StellarWalletManager.USDC_ISSUER
                                     }
-                                    ?.username
-                                    ?.removePrefix("@")
-                                val counterpartyKey = counterpartyUsername?.let { uname ->
-                                    if (uname.startsWith("G") && uname.length == 56) uname
-                                    else AuthRepository.findRegisteredUser(uname)?.stellarPublicKey
-                                }?.takeIf { it.startsWith("G") && it.length == 56 }
-                                    ?: StellarWalletManager.USDC_ISSUER
+                                }
 
                                 val stroops = Stroops.fromXlmString(String.format(java.util.Locale.US, "%.7f", yourShareXlm))
                                 if (stroops == null || stroops <= 0) {
@@ -127,7 +145,13 @@ fun BillDetailScreen(billId: String, navController: NavController) {
                                     memo = "Settle: ${bill.name}".take(28)
                                 )) {
                                     is PaymentResult.Success -> {
-                                        AppState.settleBill(bill.id, txHash = res.hash)
+                                        AppState.settleBill(
+                                            billId = bill.id,
+                                            txHash = res.hash,
+                                            payerPhone = myPhone,
+                                            payerName = myName,
+                                            payerStellarKey = connectedWalletKey
+                                        )
                                         AppState.refreshWalletBalance()
                                         isSettling = false
                                         showPinDialog = false
@@ -194,6 +218,41 @@ fun BillDetailScreen(billId: String, navController: NavController) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // ── Connected Stellar Wallet Banner ──────────────────
+            if (connectedWalletKey.isNotBlank()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFEFF6FF),
+                        border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Connected Wallet (${myName.ifBlank { myPhone }})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF1E3A8A),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${connectedWalletKey.take(8)}...${connectedWalletKey.takeLast(8)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    color = PundarTheme.colors.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            StatusBadge(text = "Stellar Testnet", color = PundarInfo)
+                        }
+                    }
+                }
+            }
+
             // ── Summary Card ─────────────────────────────────────
             item {
                 PundarAccentCard {
@@ -271,8 +330,6 @@ fun BillDetailScreen(billId: String, navController: NavController) {
 
             if (bill.members.isNotEmpty()) {
                 item {
-                    val myPhone = AuthRepository.getCurrentUserPhone()
-                    val myName = AuthRepository.getCurrentUserName()
                     PundarCard {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             bill.members.forEachIndexed { index, member ->
@@ -302,17 +359,48 @@ fun BillDetailScreen(billId: String, navController: NavController) {
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = member.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = PundarTheme.colors.textPrimary
-                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = if (isCurrentUser) "${member.name} (You)" else member.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = PundarTheme.colors.textPrimary
+                                            )
+                                            StatusBadge(
+                                                text = if (member.isPaid) "PAID" else "UNPAID",
+                                                color = if (member.isPaid) PundarSuccess else PundarWarning
+                                            )
+                                        }
                                         if (member.username.isNotEmpty()) {
                                             Text(
                                                 text = member.username,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = PundarTheme.colors.textSecondary
+                                            )
+                                        }
+                                        val walletLabel = member.stellarPublicKey.ifBlank {
+                                            if (isCurrentUser) connectedWalletKey else ""
+                                        }
+                                        if (walletLabel.length >= 12) {
+                                            Text(
+                                                text = "Wallet: ${walletLabel.take(6)}...${walletLabel.takeLast(6)}",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                color = PundarTheme.colors.textSecondary
+                                            )
+                                        }
+                                        if (member.txHash.isNotBlank()) {
+                                            Text(
+                                                text = "Tx: ${member.txHash.take(10)}... ↗",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                color = PundarTheme.colors.brandPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.clickable {
+                                                    runCatching {
+                                                        uriHandler.openUri("https://stellar.expert/explorer/testnet/tx/${member.txHash}")
+                                                    }
+                                                }
                                             )
                                         }
                                     }
@@ -349,7 +437,7 @@ fun BillDetailScreen(billId: String, navController: NavController) {
                     onClick = { navController.navigate(Routes.billQr(bill.id)) }
                 )
             }
-            if (bill.status == BillStatus.PENDING || bill.status == BillStatus.PARTIAL) {
+            if (!hasCurrentUserPaid && (bill.status == BillStatus.PENDING || bill.status == BillStatus.PARTIAL)) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         PundarPrimaryButton(
@@ -367,6 +455,23 @@ fun BillDetailScreen(billId: String, navController: NavController) {
                                 modifier = androidx.compose.ui.Modifier.fillMaxWidth()
                             )
                         }
+                    }
+                }
+            } else if (hasCurrentUserPaid && bill.status == BillStatus.PARTIAL) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFECFDF5),
+                        border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Your share is already paid on Stellar Testnet. Waiting for remaining members to settle.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF065F46),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(12.dp)
+                        )
                     }
                 }
             }

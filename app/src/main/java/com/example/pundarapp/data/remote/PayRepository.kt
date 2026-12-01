@@ -10,53 +10,75 @@ import kotlinx.coroutines.tasks.await
 object PayRepository {
     private val db = FirebaseFirestore.getInstance()
 
+    private fun cleanPhoneKey(raw: String): String = raw.removePrefix("@").trim()
+
     suspend fun getBills(): List<GroupBill> {
         return try {
-            val phone = AuthRepository.getCurrentUserPhone().ifBlank { AuthRepository.getCurrentUserId().orEmpty() }
+            val phone = cleanPhoneKey(AuthRepository.getCurrentUserPhone().ifBlank { AuthRepository.getCurrentUserId().orEmpty() })
+            val myName = AuthRepository.getCurrentUserName()
             if (phone.isBlank()) return emptyList()
             
-            // Query where the user is a member or the creator
-            val snapshot = db.collection("group_bills")
+            // Query where the user is a member or the creator (check both normalized phone and legacy @phone)
+            val snapNormalized = db.collection("group_bills")
                 .whereArrayContains("memberUsernames", phone)
                 .get().await()
+            val snapLegacyAt = runCatching {
+                db.collection("group_bills")
+                    .whereArrayContains("memberUsernames", "@$phone")
+                    .get().await()
+            }.getOrNull()
+            val allDocs = (snapNormalized.documents + (snapLegacyAt?.documents ?: emptyList()))
+                .distinctBy { it.id }
                 
-            val fetchedBills = snapshot.documents.mapNotNull { doc ->
+            val fetchedBills = allDocs.mapNotNull { doc ->
                 val id = doc.getString("id") ?: return@mapNotNull null
                 val name = doc.getString("name") ?: return@mapNotNull null
                 val totalAmount = doc.getDouble("total_amount") ?: return@mapNotNull null
                 val memberCount = doc.getLong("member_count")?.toInt() ?: return@mapNotNull null
                 val statusStr = doc.getString("status") ?: return@mapNotNull null
                 val date = doc.getString("date") ?: return@mapNotNull null
+                val creatorId = cleanPhoneKey(doc.getString("creatorId") ?: "")
+                val creatorStellarKey = doc.getString("creatorStellarKey") ?: ""
+                val recipientName = doc.getString("recipientName") ?: ""
+                val recipientStellarKey = doc.getString("recipientStellarKey") ?: ""
+                val paidUsernames = ((doc.get("paidUsernames") as? List<*>)?.mapNotNull { it as? String } ?: emptyList())
+                    .map { cleanPhoneKey(it) }
+                    .filter { it.isNotBlank() }
+                    .toSet()
                 
                 val membersList = doc.get("members") as? List<Map<String, Any>> ?: emptyList()
                 val members = membersList.map { m ->
+                    val rawUname = m["username"] as? String ?: ""
+                    val cleanUname = cleanPhoneKey(rawUname)
+                    val explicitPaid = m["isPaid"] as? Boolean ?: false
                     BillMember(
                         name = m["name"] as? String ?: "",
-                        username = m["username"] as? String ?: "",
+                        username = rawUname,
                         initials = m["initials"] as? String ?: "",
                         amount = (m["amount"] as? Number)?.toDouble() ?: 0.0,
-                        avatarColor = (m["avatarColor"] as? Number)?.toLong() ?: 0xFF6B7280
+                        avatarColor = (m["avatarColor"] as? Number)?.toLong() ?: 0xFF6B7280,
+                        stellarPublicKey = m["stellarPublicKey"] as? String ?: "",
+                        isPaid = explicitPaid || (cleanUname.isNotBlank() && paidUsernames.contains(cleanUname)),
+                        txHash = m["txHash"] as? String ?: ""
                     )
                 }
                 
-                val creatorId = doc.getString("creatorId") ?: ""
-                val paidUsernames = (doc.get("paidUsernames") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-                var yourShare = 0.0
-                if (creatorId == phone) {
-                     yourShare = doc.getDouble("your_share") ?: 0.0
-                } else {
-                     val myMember = members.find { it.username == phone }
-                     if (myMember != null) {
-                         yourShare = myMember.amount
-                     } else {
-                         yourShare = doc.getDouble("your_share") ?: 0.0
-                     }
+                val myMember = members.find {
+                    cleanPhoneKey(it.username).equals(phone, ignoreCase = true) ||
+                        (myName.isNotBlank() && it.name.equals(myName, ignoreCase = true))
+                }
+                val yourShare = when {
+                    myMember != null && myMember.amount > 0.0 -> myMember.amount
+                    creatorId == phone -> doc.getDouble("your_share") ?: 0.0
+                    else -> doc.getDouble("your_share") ?: 0.0
                 }
                 val parsedStatus = runCatching { BillStatus.valueOf(statusStr) }.getOrDefault(BillStatus.PENDING)
-                val effectiveStatus = if (paidUsernames.contains(phone) || parsedStatus == BillStatus.SETTLED) {
-                    BillStatus.SETTLED
-                } else {
-                    parsedStatus
+                val effectiveStatus = when {
+                    members.isNotEmpty() && members.all { it.isPaid } -> BillStatus.SETTLED
+                    members.isNotEmpty() && members.any { it.isPaid } -> BillStatus.PARTIAL
+                    paidUsernames.isNotEmpty() && memberCount > 1 && paidUsernames.size < memberCount -> BillStatus.PARTIAL
+                    paidUsernames.contains(phone) && memberCount <= 1 -> BillStatus.SETTLED
+                    else -> parsedStatus
                 }
                 
                 GroupBill(
@@ -67,7 +89,11 @@ object PayRepository {
                     status = effectiveStatus,
                     date = date,
                     yourShare = yourShare,
-                    members = members
+                    members = members,
+                    creatorId = creatorId,
+                    creatorStellarKey = creatorStellarKey,
+                    recipientName = recipientName,
+                    recipientStellarKey = recipientStellarKey
                 )
             }.toMutableList()
 
@@ -171,12 +197,27 @@ object PayRepository {
 
     suspend fun createBill(bill: GroupBill, sendInvitations: Boolean = true): Boolean {
         return try {
-            val currentPhone = AuthRepository.getCurrentUserPhone().ifBlank { AuthRepository.getCurrentUserId().orEmpty() }
+            val currentPhone = cleanPhoneKey(AuthRepository.getCurrentUserPhone().ifBlank { AuthRepository.getCurrentUserId().orEmpty() })
             val currentName = AuthRepository.currentUserState.value?.name ?: "You"
+            val currentStellarKey = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
             if (currentPhone.isBlank()) return false
-            
-            val memberUsernames = (listOf(currentPhone) + bill.members.mapNotNull { it.username.takeIf { u -> u.isNotBlank() } }).distinct()
-            val paidUsernames = if (bill.status == BillStatus.SETTLED) listOf(currentPhone) else emptyList()
+
+            val effectiveCreatorId = cleanPhoneKey(bill.creatorId).ifBlank { currentPhone }
+            val effectiveCreatorStellarKey = bill.creatorStellarKey.ifBlank { currentStellarKey }
+            val normalizedMemberPhones = bill.members
+                .mapNotNull { m -> cleanPhoneKey(m.username).takeIf { it.isNotBlank() && it != "currentuser" } }
+            val memberUsernames = (listOf(effectiveCreatorId, currentPhone) + normalizedMemberPhones)
+                .filter { it.isNotBlank() }
+                .distinct()
+
+            val paidFromMembers = bill.members
+                .filter { it.isPaid }
+                .mapNotNull { cleanPhoneKey(it.username).takeIf { u -> u.isNotBlank() } }
+            val paidUsernames = when {
+                paidFromMembers.isNotEmpty() -> paidFromMembers.distinct()
+                bill.status == BillStatus.SETTLED -> memberUsernames
+                else -> emptyList()
+            }
             
             val membersData = bill.members.map { m ->
                 hashMapOf(
@@ -184,7 +225,10 @@ object PayRepository {
                     "username" to m.username,
                     "initials" to m.initials,
                     "amount" to m.amount,
-                    "avatarColor" to m.avatarColor
+                    "avatarColor" to m.avatarColor,
+                    "stellarPublicKey" to m.stellarPublicKey,
+                    "isPaid" to m.isPaid,
+                    "txHash" to m.txHash
                 )
             }
             
@@ -196,7 +240,10 @@ object PayRepository {
                 "status" to bill.status.name,
                 "date" to bill.date,
                 "your_share" to bill.yourShare,
-                "creatorId" to currentPhone,
+                "creatorId" to effectiveCreatorId,
+                "creatorStellarKey" to effectiveCreatorStellarKey,
+                "recipientName" to bill.recipientName,
+                "recipientStellarKey" to bill.recipientStellarKey,
                 "memberUsernames" to memberUsernames,
                 "paidUsernames" to paidUsernames,
                 "members" to membersData
@@ -204,16 +251,17 @@ object PayRepository {
             db.collection("group_bills").document(bill.id).set(billData).await()
             
             if (sendInvitations) {
-                // Send invitations to other users who have a phone number
+                // Send invitations to other users who have a normalized phone number and haven't paid yet
                 bill.members.forEach { m ->
-                    if (m.username.isNotBlank() && m.username != currentPhone) {
+                    val inviteeClean = cleanPhoneKey(m.username)
+                    if (inviteeClean.isNotBlank() && inviteeClean != currentPhone && inviteeClean != "currentuser" && !m.isPaid) {
                         val inv = com.example.pundarapp.ui.data.BillInvitation(
-                            id = "bill_inv_${System.currentTimeMillis()}_${m.username}",
+                            id = "bill_inv_${bill.id}_$inviteeClean",
                             billId = bill.id,
                             billName = bill.name,
                             inviterName = currentName,
                             inviterPhone = currentPhone,
-                            inviteePhone = m.username,
+                            inviteePhone = inviteeClean,
                             yourShare = m.amount,
                             totalAmount = bill.totalAmount
                         )
@@ -229,10 +277,117 @@ object PayRepository {
         }
     }
 
+    @Suppress("UNCHECKED_CAST")
+    suspend fun recordMemberSettlement(
+        billId: String,
+        payerPhone: String,
+        payerName: String,
+        payerStellarKey: String,
+        txHash: String
+    ): GroupBill? {
+        return try {
+            val cleanPayer = cleanPhoneKey(payerPhone)
+            val docRef = db.collection("group_bills").document(billId)
+            val snap = docRef.get().await()
+            if (!snap.exists()) return null
+
+            val existingPaid = ((snap.get("paidUsernames") as? List<*>)?.mapNotNull { it as? String } ?: emptyList())
+                .map { cleanPhoneKey(it) }
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            if (cleanPayer.isNotBlank()) existingPaid.add(cleanPayer)
+
+            val rawMembers = (snap.get("members") as? List<Map<String, Any>>).orEmpty()
+            val updatedMembers = rawMembers.map { m ->
+                val mName = m["name"] as? String ?: ""
+                val mUsername = m["username"] as? String ?: ""
+                val mClean = cleanPhoneKey(mUsername)
+                val mKey = m["stellarPublicKey"] as? String ?: ""
+                val wasPaid = (m["isPaid"] as? Boolean ?: false) || (mClean.isNotBlank() && existingPaid.contains(mClean) && mClean != cleanPayer)
+                val isTarget = (cleanPayer.isNotBlank() && mClean.equals(cleanPayer, ignoreCase = true)) ||
+                    (payerStellarKey.isNotBlank() && mKey.equals(payerStellarKey, ignoreCase = true)) ||
+                    (payerName.isNotBlank() && mName.equals(payerName, ignoreCase = true))
+                BillMember(
+                    name = mName,
+                    username = mUsername,
+                    initials = m["initials"] as? String ?: "",
+                    amount = (m["amount"] as? Number)?.toDouble() ?: 0.0,
+                    avatarColor = (m["avatarColor"] as? Number)?.toLong() ?: 0xFF6B7280,
+                    stellarPublicKey = if (isTarget && payerStellarKey.isNotBlank()) payerStellarKey else mKey,
+                    isPaid = wasPaid || isTarget,
+                    txHash = if (isTarget && txHash.isNotBlank()) txHash else (m["txHash"] as? String ?: "")
+                )
+            }
+
+            val allPaid = updatedMembers.isEmpty() || updatedMembers.all { it.isPaid }
+            val nextStatus = if (allPaid) BillStatus.SETTLED else BillStatus.PARTIAL
+
+            val membersPayload = updatedMembers.map { m ->
+                hashMapOf(
+                    "name" to m.name,
+                    "username" to m.username,
+                    "initials" to m.initials,
+                    "amount" to m.amount,
+                    "avatarColor" to m.avatarColor,
+                    "stellarPublicKey" to m.stellarPublicKey,
+                    "isPaid" to m.isPaid,
+                    "txHash" to m.txHash
+                )
+            }
+
+            docRef.update(
+                mapOf(
+                    "status" to nextStatus.name,
+                    "paidUsernames" to existingPaid.toList(),
+                    "members" to membersPayload
+                )
+            ).await()
+
+            // Clean up any pending bill invitation for this payer once they settle
+            if (cleanPayer.isNotBlank()) {
+                runCatching {
+                    db.collection("bill_invitations")
+                        .document("bill_inv_${billId}_$cleanPayer")
+                        .delete()
+                        .await()
+                }
+            }
+
+            val myMember = updatedMembers.find {
+                cleanPhoneKey(it.username).equals(cleanPayer, ignoreCase = true) ||
+                    (payerName.isNotBlank() && it.name.equals(payerName, ignoreCase = true))
+            }
+            GroupBill(
+                id = snap.getString("id") ?: billId,
+                name = snap.getString("name") ?: "Group Bill",
+                totalAmount = snap.getDouble("total_amount") ?: 0.0,
+                memberCount = snap.getLong("member_count")?.toInt() ?: updatedMembers.size,
+                status = nextStatus,
+                date = snap.getString("date") ?: "Today",
+                yourShare = myMember?.amount ?: (snap.getDouble("your_share") ?: 0.0),
+                members = updatedMembers,
+                creatorId = cleanPhoneKey(snap.getString("creatorId") ?: ""),
+                creatorStellarKey = snap.getString("creatorStellarKey") ?: "",
+                recipientName = snap.getString("recipientName") ?: "",
+                recipientStellarKey = snap.getString("recipientStellarKey") ?: ""
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
     suspend fun getBillInvitations(phone: String): List<com.example.pundarapp.ui.data.BillInvitation> {
         return try {
-            val snapshot = db.collection("bill_invitations").whereEqualTo("inviteePhone", phone).get().await()
-            snapshot.documents.mapNotNull { it.toObject(com.example.pundarapp.ui.data.BillInvitation::class.java) }
+            val clean = cleanPhoneKey(phone)
+            if (clean.isBlank()) return emptyList()
+            val snapClean = db.collection("bill_invitations").whereEqualTo("inviteePhone", clean).get().await()
+            val snapLegacyAt = runCatching {
+                db.collection("bill_invitations").whereEqualTo("inviteePhone", "@$clean").get().await()
+            }.getOrNull()
+            (snapClean.documents + (snapLegacyAt?.documents ?: emptyList()))
+                .distinctBy { it.id }
+                .mapNotNull { it.toObject(com.example.pundarapp.ui.data.BillInvitation::class.java) }
         } catch (e: Exception) {
             emptyList()
         }

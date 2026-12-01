@@ -142,7 +142,7 @@ fun NewGroupBillScreen(navController: NavController) {
 
     val itemizedAmounts = remember { mutableStateMapOf<String, String>() }
 
-    LaunchedEffect(creatorName, creatorUsername, creatorInitials) {
+    LaunchedEffect(creatorName, creatorUsername, creatorInitials, currentUser?.stellarPublicKey) {
         if (selectedMembers.isNotEmpty()) {
             val first = selectedMembers[0]
             if (first.username == "@currentuser" || first.name == "You" || first.avatarColor == 0xFF0B192C) {
@@ -150,7 +150,9 @@ fun NewGroupBillScreen(navController: NavController) {
                 selectedMembers[0] = first.copy(
                     name = creatorName,
                     username = creatorUsername,
-                    initials = creatorInitials
+                    initials = creatorInitials,
+                    stellarPublicKey = currentUser?.stellarPublicKey
+                        ?: AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
                 )
                 if (oldName != creatorName && itemizedAmounts.containsKey(oldName)) {
                     val existingAmount = itemizedAmounts.remove(oldName)
@@ -299,18 +301,39 @@ fun NewGroupBillScreen(navController: NavController) {
                                     parseCategorizedTitle(b.name).first.equals(parsedCleanTitle, ignoreCase = true))
                         }
 
+                        val myPublicKey = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
+                        val updatedComputedMembers = computedMembers.map { m ->
+                            val mClean = m.username.removePrefix("@").trim()
+                            val isCreator = m.name.equals(creatorName, ignoreCase = true) ||
+                                (creatorPhone.isNotBlank() && mClean.equals(creatorPhone.removePrefix("@").trim(), ignoreCase = true)) ||
+                                m.name == "You"
+                            if (isCreator) {
+                                m.copy(
+                                    isPaid = true,
+                                    stellarPublicKey = myPublicKey.ifBlank { m.stellarPublicKey },
+                                    txHash = result.hash
+                                )
+                            } else {
+                                m
+                            }
+                        }
+                        val isMultiMemberSplit = updatedComputedMembers.size > 1
+                        val initialStatus = if (isMultiMemberSplit) BillStatus.PARTIAL else BillStatus.SETTLED
                         val newBill = GroupBill(
                             id = finalBillId,
                             name = formattedBillName,
                             totalAmount = totalInPhp,
-                            memberCount = computedMembers.size.coerceAtLeast(1),
-                            status = BillStatus.SETTLED,
+                            memberCount = updatedComputedMembers.size.coerceAtLeast(1),
+                            status = initialStatus,
                             date = "Today",
                             yourShare = yourSharePhp,
-                            members = computedMembers
+                            members = updatedComputedMembers,
+                            creatorId = creatorPhone.removePrefix("@").trim(),
+                            creatorStellarKey = myPublicKey,
+                            recipientName = merchantName,
+                            recipientStellarKey = recipientKey
                         )
                         AppState.addBill(newBill, recordActivity = false)
-                        AppState.markBillSettled(finalBillId)
 
                         // Remove any pending activity for the same wizard bill ID so there is only 1 activity
                         AppState.homeActivities.removeAll { act ->
@@ -1542,7 +1565,8 @@ private fun Step2AmountAndBillSplit(
                             username = "@${user.phone}",
                             initials = initials,
                             amount = 0.0,
-                            avatarColor = avatarColors[selectedMembers.size % avatarColors.size]
+                            avatarColor = avatarColors[selectedMembers.size % avatarColors.size],
+                            stellarPublicKey = user.stellarPublicKey.orEmpty()
                         )
                     )
                     friendPhoneInput = ""

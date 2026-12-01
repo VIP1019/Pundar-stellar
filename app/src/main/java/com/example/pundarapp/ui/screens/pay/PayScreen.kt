@@ -176,8 +176,10 @@ fun PayScreen(navController: NavController) {
                                                 }
                                             }
                                         }
+                                        val payWalletKey = com.example.pundarapp.data.remote.AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
                                         Text(
-                                            "Smart Splits & Settlements",
+                                            if (payWalletKey.length >= 12) "Wallet: ${payWalletKey.take(6)}...${payWalletKey.takeLast(6)}"
+                                            else "Smart Splits & Settlements",
                                             fontSize = 9.sp,
                                             color = Color(0xFF64748B)
                                         )

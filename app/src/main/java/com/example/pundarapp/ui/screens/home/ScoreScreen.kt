@@ -38,7 +38,6 @@ import com.example.pundarapp.ui.data.AppState
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScoreScreen(navController: NavController) {
-    val user = com.example.pundarapp.ui.data.SampleData.currentUser
     val score = AppState.pundarScore.intValue
 
     val (levelText, levelColor) = when {

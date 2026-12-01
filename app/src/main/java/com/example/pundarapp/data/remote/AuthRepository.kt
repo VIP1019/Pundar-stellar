@@ -126,7 +126,7 @@ object AuthRepository {
             )
             currentUserState.value = user
             saveSession(user)
-            AppState.loadUserBalance(cleanPhone, initialBalance)
+            AppState.syncAuthenticatedWalletSession(cleanPhone, initialBalance)
 
             Result.success(true)
         } catch (e: Exception) {
@@ -180,10 +180,10 @@ object AuthRepository {
             )
             currentUserState.value = user
             saveSession(user)
-            AppState.loadUserBalance(cleanPhone, balance)
             AppState.pundarScore.intValue = user.pundarScore
             AppState.isCircleBanned.value = user.isCircleBanned
             AppState.circleBanReason.value = user.circleBanReason
+            AppState.syncAuthenticatedWalletSession(cleanPhone, balance)
             Log.d(TAG, "loginWithPhone: success (balance=$balance)")
 
             Result.success(true)

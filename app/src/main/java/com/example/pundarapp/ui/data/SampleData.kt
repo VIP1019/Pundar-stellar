@@ -17,8 +17,56 @@ data class GroupBill(
     val status: BillStatus,
     val date: String,
     val yourShare: Double,
-    val members: List<BillMember> = emptyList()
-)
+    val members: List<BillMember> = emptyList(),
+    val creatorId: String = "",
+    val creatorStellarKey: String = "",
+    val recipientName: String = "",
+    val recipientStellarKey: String = ""
+) {
+    fun isMemberPaid(phoneOrUsername: String, displayName: String = ""): Boolean {
+        val clean = phoneOrUsername.removePrefix("@").trim()
+        val matched = members.find { m ->
+            (clean.isNotBlank() && m.username.removePrefix("@").trim().equals(clean, ignoreCase = true)) ||
+                (displayName.isNotBlank() && m.name.equals(displayName, ignoreCase = true))
+        }
+        return matched?.isPaid == true
+    }
+
+    fun applyMemberSettlement(
+        payerPhone: String,
+        payerStellarKey: String,
+        txHash: String,
+        payerName: String = ""
+    ): GroupBill {
+        val cleanPhone = payerPhone.removePrefix("@").trim()
+        val cleanKey = payerStellarKey.trim()
+        val updatedMembers = members.map { m ->
+            val mPhone = m.username.removePrefix("@").trim()
+            val matchesPhone = cleanPhone.isNotBlank() && mPhone.equals(cleanPhone, ignoreCase = true)
+            val matchesKey = cleanKey.isNotBlank() && m.stellarPublicKey.equals(cleanKey, ignoreCase = true)
+            val matchesName = payerName.isNotBlank() && m.name.equals(payerName, ignoreCase = true)
+            if (matchesPhone || matchesKey || matchesName) {
+                m.copy(
+                    isPaid = true,
+                    stellarPublicKey = cleanKey.ifBlank { m.stellarPublicKey },
+                    txHash = txHash.ifBlank { m.txHash }
+                )
+            } else {
+                m
+            }
+        }
+        val nextStatus = when {
+            updatedMembers.isEmpty() -> BillStatus.SETTLED
+            updatedMembers.all { it.isPaid } -> BillStatus.SETTLED
+            updatedMembers.any { it.isPaid } -> BillStatus.PARTIAL
+            else -> BillStatus.PENDING
+        }
+        return copy(
+            status = nextStatus,
+            members = updatedMembers
+        )
+    }
+}
 
 enum class BillStatus { SETTLED, PENDING, PARTIAL }
 
@@ -27,7 +75,10 @@ data class BillMember(
     val username: String,
     val initials: String,
     val amount: Double,
-    val avatarColor: Long = 0xFF6B7280
+    val avatarColor: Long = 0xFF6B7280,
+    val stellarPublicKey: String = "",
+    val isPaid: Boolean = false,
+    val txHash: String = ""
 )
 
 data class CircleTransactionRecord(
@@ -936,21 +987,7 @@ data class HomeActivity(
 
 object SampleData {
 
-    val currentUser = PundarUser(
-        name = "Tom",
-        initials = "T",
-        pundarScore = 850
-    )
-
-    // ── Pay ─────────────────────────────────────────────
-    val recentBills = emptyList<GroupBill>()
-    val recentContacts = emptyList<BillMember>()
-
-    // ── Circle ──────────────────────────────────────────
-    val circles = emptyList<Circle>()
-    val circleInvitation: CircleInvitation? = null
-
-    // ── Grow ────────────────────────────────────────────
+    // ── Grow Defaults ───────────────────────────────────
     
     val roundUpSettings = RoundUpSettings()
 
@@ -1064,9 +1101,6 @@ object SampleData {
             PortfolioActivity(ActivityType.ROUND_UP, "Round-up from Pay", 33.33, "Jul 14")
         )
     )
-
-    // ── Home Activities ─────────────────────────────────
-    val homeActivities = emptyList<HomeActivity>()
 
     // ── Chart Data ──────────────────────────────────────
 
