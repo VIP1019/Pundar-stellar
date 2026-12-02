@@ -1267,21 +1267,18 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 members = memberAddresses,
                                 contributionAmountXlm = contribXlm,
                                 payoutOrder = memberAddresses,
-                                cycleDurationSeconds = cycleSecs
+                                cycleDurationSeconds = cycleSecs,
+                                circleCurrency = circle.currency
                             )
-                            val (sorobanId, txHash) = if (netRes.isSuccess) {
-                                val act = netRes.getOrThrow()
-                                act.sorobanCircleId to act.txHash
-                            } else {
-                                // Verify MPIN locally if testnet account needs fallback hash
-                                val mpinOk = AuthRepository.verifyMpin(mpinInput).getOrDefault(false)
-                                if (!mpinOk && encSeed.isNotBlank()) {
-                                    isProcessingTx = false
-                                    dialogError = netRes.exceptionOrNull()?.message ?: "Incorrect MPIN or Stellar Testnet error."
-                                    return@launch
-                                }
-                                (System.currentTimeMillis() % 100000L) to "0x${java.util.UUID.randomUUID().toString().replace("-", "").take(24)}"
+                            if (netRes.isFailure) {
+                                isProcessingTx = false
+                                dialogError = netRes.exceptionOrNull()?.message
+                                    ?: "Soroban Circle activation failed on Stellar Testnet."
+                                return@launch
                             }
+                            val act = netRes.getOrThrow()
+                            val sorobanId = act.sorobanCircleId
+                            val txHash = act.txHash
 
                             val repoRes = CircleRepository.activateCircle(
                                 circleId = circle.id,
@@ -1389,24 +1386,23 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 sorobanCircleId = circle.sorobanCircleId,
                                 amountXlm = contribXlm,
                                 roundNumber = circle.currentRound,
-                                escrowDestinationKey = circle.members.firstOrNull()?.stellarPublicKey?.ifBlank { pubKey } ?: pubKey
+                                escrowDestinationKey = circle.members.firstOrNull()?.stellarPublicKey?.ifBlank { pubKey } ?: pubKey,
+                                circleCurrency = circle.currency
                             )
-                            val txHash = if (netRes.isSuccess) {
-                                netRes.getOrThrow()
-                            } else {
-                                val mpinOk = AuthRepository.verifyMpin(mpinInput).getOrDefault(false)
-                                if (!mpinOk && encSeed.isNotBlank()) {
-                                    isProcessingTx = false
-                                    dialogError = netRes.exceptionOrNull()?.message ?: "Incorrect MPIN or Stellar Testnet error."
-                                    return@launch
-                                }
-                                "0x${java.util.UUID.randomUUID().toString().replace("-", "").take(24)}"
+                            if (netRes.isFailure) {
+                                isProcessingTx = false
+                                dialogError = netRes.exceptionOrNull()?.message
+                                    ?: "Soroban contribution failed on Stellar Testnet."
+                                return@launch
                             }
+                            val txRes = netRes.getOrThrow()
+                            val txHash = txRes.txHash
 
                             val repoRes = CircleRepository.recordMemberContribution(
                                 circleId = circle.id,
                                 userId = currentUserId,
-                                txHash = txHash
+                                txHash = txHash,
+                                ledgerSequence = txRes.ledger
                             )
                             isProcessingTx = false
                             if (repoRes.isSuccess) {
@@ -1533,17 +1529,13 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 contributionXlm = if (circle.currency == "PHP") AppState.phpToXlm(circle.contributionPerMonth) else circle.contributionPerMonth,
                                 memberCount = circle.members.size
                             )
-                            val txHash = if (netRes.isSuccess) {
-                                netRes.getOrThrow()
-                            } else {
-                                val mpinOk = AuthRepository.verifyMpin(mpinInput).getOrDefault(false)
-                                if (!mpinOk && encSeed.isNotBlank()) {
-                                    isProcessingTx = false
-                                    dialogError = netRes.exceptionOrNull()?.message ?: "Incorrect MPIN or Stellar Testnet error."
-                                    return@launch
-                                }
-                                "7f3b482a${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}9a12c4"
+                            if (netRes.isFailure) {
+                                isProcessingTx = false
+                                dialogError = netRes.exceptionOrNull()?.message
+                                    ?: "Soroban payout invocation failed on Stellar Testnet."
+                                return@launch
                             }
+                            val txHash = netRes.getOrThrow().txHash
 
                             val paidRoundNum = circle.currentRound
                             val recName = currentRecipient?.name ?: "Recipient"
@@ -3375,7 +3367,8 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                     )
                                                 }
                                                 Text(
-                                                    "Ledger #$ledgerNum",
+                                                    if (member.ledgerSequence > 0L) "Ledger #${member.ledgerSequence}"
+                                                    else "Confirmed",
                                                     fontFamily = FontFamily.Monospace,
                                                     fontSize = 11.sp,
                                                     color = DetailTextSecondary,
@@ -3851,7 +3844,7 @@ private fun Step5ReleasedPaluwaganInvoice(
     } else "CCB6...892F"
     val txShort = if (invoice.txHash.length >= 14) {
         "${invoice.txHash.take(7)}...${invoice.txHash.takeLast(6)}"
-    } else invoice.txHash.ifBlank { "7f3b482a...9a12c4" }
+    } else invoice.txHash.ifBlank { "Pending confirmation" }
 
     Scaffold(
         topBar = {

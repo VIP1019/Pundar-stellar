@@ -1127,6 +1127,9 @@ object AppState {
     // ── HOME ACTIVITY FEED ──────────────────────────────────────────
     val homeActivities = mutableStateListOf<HomeActivity>()
     val walletBalance = mutableStateOf(0.0)
+    val pundarTokenBalance = mutableDoubleStateOf(0.0)
+    val hasPundarTrustlineState = mutableStateOf(false)
+    val isPundarBalanceLoaded = mutableStateOf(false)
     val homeRefreshTrigger = mutableIntStateOf(0)
     val pundarScore = mutableIntStateOf(800)
     val isCircleBanned = mutableStateOf(false)
@@ -1205,6 +1208,12 @@ object AppState {
                                 resolvedResult.exceptionOrNull()
                             )
                         }
+                        // Also refresh real on-chain PUNDAR Testnet trustline & token balance
+                        val trustline = StellarWalletManager.hasPundarTrustline(publicKey)
+                        val pundarBal = if (trustline) StellarWalletManager.getPundarBalance(publicKey) else 0.0
+                        hasPundarTrustlineState.value = trustline
+                        pundarTokenBalance.doubleValue = pundarBal
+                        isPundarBalanceLoaded.value = true
                         return@launch
                     }
 
@@ -1534,8 +1543,27 @@ object AppState {
         unreadCountState.intValue = 0
         homeActivities.clear()
         walletBalance.value = 0.0
+        pundarTokenBalance.doubleValue = 0.0
+        hasPundarTrustlineState.value = false
+        isPundarBalanceLoaded.value = false
         pendingQrPayload.value = null
         homeRefreshTrigger.intValue = 0
+    }
+
+    suspend fun enablePundarTrustline(mpin: String): Result<String> {
+        val pk = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
+        val encSeed = AuthRepository.getCurrentUserEncryptedSeed().orEmpty()
+        if (pk.isBlank() || encSeed.isBlank()) {
+            return Result.failure(Exception("Stellar wallet is not connected."))
+        }
+        val res = StellarWalletManager.establishPundarTrustline(pk, encSeed, mpin)
+        if (res.isSuccess) {
+            hasPundarTrustlineState.value = true
+            pundarTokenBalance.doubleValue = StellarWalletManager.getPundarBalance(pk)
+            isPundarBalanceLoaded.value = true
+            refreshWalletBalance()
+        }
+        return res
     }
 
     fun syncAuthenticatedWalletSession(phone: String, fallbackBalance: Double = 0.0) {

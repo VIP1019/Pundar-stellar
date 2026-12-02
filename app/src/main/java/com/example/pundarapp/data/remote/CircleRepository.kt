@@ -1499,7 +1499,8 @@ object CircleRepository {
     suspend fun recordMemberContribution(
         circleId: String,
         userId: String,
-        txHash: String
+        txHash: String,
+        ledgerSequence: Long = 0L
     ): Result<Circle> {
         return try {
             val circle = getCircleById(circleId, userId)
@@ -1514,7 +1515,6 @@ object CircleRepository {
             }
 
             val nowTs = System.currentTimeMillis()
-            val ledgerSeq = 4892100L + (nowTs % 890L)
             val newMemberScore = (member.pundarScore + com.example.pundarapp.ui.data.CircleContractRules.POINTS_ON_TIME_CONTRIBUTION).coerceAtMost(999)
             val updatedMembers = circle.members.map { m ->
                 if (m.userId == member.userId) {
@@ -1523,7 +1523,7 @@ object CircleRepository {
                         amount = circle.contributionPerMonth,
                         contributionTxHash = txHash,
                         paidAtTimestamp = nowTs,
-                        ledgerSequence = ledgerSeq,
+                        ledgerSequence = ledgerSequence,
                         pundarScore = newMemberScore
                     )
                 } else m
@@ -1531,10 +1531,11 @@ object CircleRepository {
             val contributedCount = updatedMembers.count { it.status == ContributionStatus.PAID }
             val newPooled = contributedCount * circle.contributionPerMonth
 
+            val ledgerSuffix = if (ledgerSequence > 0L) " · Ledger #$ledgerSequence" else ""
             val record = CircleTransactionRecord(
                 id = "ctx_$nowTs",
                 type = "CONTRIBUTION",
-                title = "Round ${circle.currentRound} Contribution (+${com.example.pundarapp.ui.data.CircleContractRules.POINTS_ON_TIME_CONTRIBUTION} PUNDAR Pts · Ledger #$ledgerSeq)",
+                title = "Round ${circle.currentRound} Contribution (+${com.example.pundarapp.ui.data.CircleContractRules.POINTS_ON_TIME_CONTRIBUTION} PUNDAR Pts$ledgerSuffix)",
                 memberName = member.name,
                 memberPhone = member.userId,
                 roundNumber = circle.currentRound,

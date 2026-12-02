@@ -127,8 +127,12 @@ fun BillDetailScreen(billId: String, navController: NavController) {
                                             if (PayStellarClient.isValidStellarPublicKey(uname)) uname
                                             else AuthRepository.findRegisteredUser(uname)?.stellarPublicKey
                                         }?.takeIf { PayStellarClient.isValidStellarPublicKey(it) }
-                                            ?: StellarWalletManager.USDC_ISSUER
                                     }
+                                }
+                                if (counterpartyKey.isNullOrBlank()) {
+                                    Toast.makeText(context, "Recipient has no valid Stellar Testnet wallet address.", Toast.LENGTH_LONG).show()
+                                    isSettling = false
+                                    return@launch
                                 }
 
                                 val stroops = Stroops.fromXlmString(String.format(java.util.Locale.US, "%.7f", yourShareXlm))
@@ -168,17 +172,34 @@ fun BillDetailScreen(billId: String, navController: NavController) {
                                         Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
                                     }
                                     is PaymentResult.Unknown -> {
-                                        isSettling = false
-                                        Toast.makeText(context, "Network timed out. Check your balance before retrying.", Toast.LENGTH_LONG).show()
+                                        val verified = res.hash?.let { PayStellarClient.verifyTransaction(it) }
+                                        if (verified is PaymentResult.Success) {
+                                            AppState.settleBill(
+                                                billId = bill.id,
+                                                txHash = verified.hash,
+                                                payerPhone = myPhone,
+                                                payerName = myName,
+                                                payerStellarKey = connectedWalletKey
+                                            )
+                                            AppState.refreshWalletBalance()
+                                            isSettling = false
+                                            showPinDialog = false
+                                            mpinInput = ""
+                                            Toast.makeText(
+                                                context,
+                                                "Bill settled on Stellar! Ref: ${verified.hash.take(10).uppercase()}",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                            navController.navigateUp()
+                                        } else {
+                                            isSettling = false
+                                            Toast.makeText(context, "Network timed out before confirmation. Check your balance before retrying.", Toast.LENGTH_LONG).show()
+                                        }
                                     }
                                 }
                             } else {
-                                AppState.settleBill(bill.id)
                                 isSettling = false
-                                showPinDialog = false
-                                mpinInput = ""
-                                Toast.makeText(context, "Bill settled! ₱${String.format("%,.2f", bill.yourShare)} deducted.", Toast.LENGTH_SHORT).show()
-                                navController.navigateUp()
+                                Toast.makeText(context, "Stellar wallet is disconnected or not initialized. Please log in again.", Toast.LENGTH_LONG).show()
                             }
                         }
                     }

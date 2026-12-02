@@ -2,6 +2,7 @@ package com.example.pundarapp.data.stellar
 
 import android.util.Log
 import com.soneso.stellar.sdk.AbstractTransaction
+import com.soneso.stellar.sdk.AssetTypeCreditAlphaNum12
 import com.soneso.stellar.sdk.AssetTypeNative
 import com.soneso.stellar.sdk.FriendBot
 import com.soneso.stellar.sdk.KeyPair
@@ -247,6 +248,87 @@ object PayStellarClient {
     }
 
     /**
+     * Builds, signs and submits one classic PUNDAR issued-asset payment on Stellar Testnet.
+     * Verifies both sender and destination accounts exist and that the destination has an
+     * authorized PUNDAR trustline before submitting. [secret] is wiped before returning.
+     */
+    suspend fun sendPundarAssetPayment(
+        secret: CharArray,
+        destination: String,
+        amountStroops: Long,
+        memo: String
+    ): PaymentResult = withContext(Dispatchers.IO) {
+        if (amountStroops <= 0) {
+            clearCharArray(secret)
+            return@withContext PaymentResult.Failure("invalid_amount", "Amount must be greater than zero.")
+        }
+        val cleanDest = destination.trim()
+        if (!isValidStellarPublicKey(cleanDest)) {
+            clearCharArray(secret)
+            return@withContext PaymentResult.Failure("invalid_destination", "Invalid Stellar Testnet address.")
+        }
+        val safeMemo = truncateMemoUtf8(memo, 28)
+
+        val envelope: String
+        val hash: String
+        try {
+            val keyPair = KeyPair.fromSecretSeed(secret)
+            val sourceAccountId = keyPair.getAccountId()
+
+            val source = horizon.loadAccount(sourceAccountId)
+            val destAccount = horizon.accounts().account(cleanDest)
+            val destHasTrustline = destAccount.balances.any {
+                it.assetCode == StellarWalletManager.CIRCLE_ASSET_CODE &&
+                    it.assetIssuer == StellarWalletManager.CIRCLE_ASSET_ISSUER
+            }
+            if (!destHasTrustline) {
+                return@withContext PaymentResult.Failure(
+                    "op_no_trust",
+                    "Recipient wallet has not enabled the PUNDAR Testnet trustline yet."
+                )
+            }
+
+            val pundarAsset = AssetTypeCreditAlphaNum12(
+                code = StellarWalletManager.CIRCLE_ASSET_CODE,
+                issuer = StellarWalletManager.CIRCLE_ASSET_ISSUER
+            )
+            val builder = TransactionBuilder(source, Network.TESTNET)
+                .setBaseFee(AbstractTransaction.MIN_BASE_FEE)
+                .addOperation(
+                    PaymentOperation(
+                        destination = cleanDest,
+                        asset = pundarAsset,
+                        amount = Stroops.toXlmString(amountStroops)
+                    )
+                )
+                .setTimeout(180L)
+            if (safeMemo.isNotEmpty()) builder.addMemo(MemoText(safeMemo))
+            val tx = builder.build()
+            tx.sign(keyPair)
+            envelope = tx.toEnvelopeXdrBase64()
+            hash = tx.hashHex()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "PUNDAR asset payment build failed", e)
+            return@withContext mapError(e, hash = null, submitted = false)
+        } finally {
+            clearCharArray(secret)
+        }
+
+        try {
+            val response = horizon.submitTransaction(envelope)
+            if (response.successful) PaymentResult.Success(response.hash)
+            else PaymentResult.Failure("tx_failed", "The PUNDAR transfer was rejected by Stellar Testnet.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "PUNDAR asset payment submit failed", e)
+            mapError(e, hash = hash, submitted = true)
+        }
+    }
+
+    /**
      * Executes a real on-chain Stellar Testnet deposit into [destinationPublicKey] by provisioning
      * a Testnet Friendbot bridge account and submitting a native XLM `PaymentOperation` on Testnet.
      * Returns [PaymentResult.Success] with the verifiable 64-hex Stellar Testnet transaction hash.
@@ -298,6 +380,23 @@ object PayStellarClient {
         }
     }
 
+    /** Verifies a submitted transaction hash directly on Horizon Testnet. */
+    suspend fun verifyTransaction(hash: String): PaymentResult = withContext(Dispatchers.IO) {
+        val cleanHash = hash.trim()
+        if (cleanHash.isBlank()) {
+            return@withContext PaymentResult.Failure("invalid_hash", "Transaction hash is blank.")
+        }
+        try {
+            val tx = horizon.transactions().transaction(cleanHash)
+            if (tx.successful) PaymentResult.Success(tx.hash)
+            else PaymentResult.Failure("tx_failed", "Transaction was recorded on Stellar Testnet as failed.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapError(e, hash = cleanHash, submitted = true)
+        }
+    }
+
     fun clearCharArray(array: CharArray) {
         array.fill('\u0000')
     }
@@ -345,6 +444,7 @@ object PayStellarClient {
         "op_underfunded", "tx_insufficient_balance" -> "Insufficient XLM balance."
         "op_no_destination" -> "The recipient account does not exist on Stellar Testnet."
         "op_low_reserve" -> "Not enough XLM left to keep the minimum account reserve."
+        "op_no_trust" -> "Destination wallet has not enabled the PUNDAR Testnet trustline yet."
         "tx_insufficient_fee" -> "Network fee too low. Please try again."
         "tx_too_late" -> "The transaction expired. Please try again."
         else -> "Payment failed ($code)."

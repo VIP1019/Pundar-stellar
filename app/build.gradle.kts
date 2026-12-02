@@ -43,6 +43,7 @@ android {
 
     defaultConfig {
         buildConfigField("String", "STELLAR_PEPPER", "\"${project.findProperty("stellar.pepper") ?: ""}\"")
+        buildConfigField("String", "PUNDAR_FAUCET_URL", "\"${project.findProperty("pundar.faucet.url") ?: ""}\"")
     }
 }
 

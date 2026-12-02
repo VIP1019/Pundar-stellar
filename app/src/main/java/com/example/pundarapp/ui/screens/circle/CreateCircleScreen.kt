@@ -209,14 +209,17 @@ fun CreateCircleScreen(navController: NavController) {
     }
 
     // Strict Minimum Balance Calculation
-    val requiredContributionXlm = if (selectedCurrency == "PHP") {
-        AppState.phpToXlm(fixedContribution)
-    } else {
-        fixedContribution
+    val requiredContributionXlm = when {
+        selectedCurrency == "PHP" -> AppState.phpToXlm(fixedContribution)
+        else -> fixedContribution
     }
     val minRequiredBalanceXlm = requiredContributionXlm + CircleContractRules.NEW_USER_MIN_RESERVE_XLM
     val minRequiredBalancePhp = AppState.xlmToPhp(minRequiredBalanceXlm)
-    val hasMinimumBalance = AppState.walletBalance.value >= minRequiredBalanceXlm
+    val hasMinimumBalance = if (selectedCurrency == "PUNDAR") {
+        AppState.hasPundarTrustlineState.value && AppState.pundarTokenBalance.doubleValue >= fixedContribution
+    } else {
+        AppState.walletBalance.value >= minRequiredBalanceXlm
+    }
 
     val inviteIdPreview = remember(circleName) {
         "bb-${UUID.nameUUIDFromBytes(circleName.toByteArray()).toString().take(4)}"
@@ -1160,19 +1163,32 @@ fun CreateCircleScreen(navController: NavController) {
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        "CONTRIBUTION PER MEMBER",
+                                        "CIRCLE ASSET & CONTRIBUTION PER MEMBER",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = StitchTextSecondary,
                                         letterSpacing = 0.8.sp
                                     )
                                     Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterChip(
+                                            selected = selectedCurrency == "PHP",
+                                            onClick = { selectedCurrency = "PHP" },
+                                            label = { Text("PHP (XLM SAC)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                                        )
+                                        FilterChip(
+                                            selected = selectedCurrency == "PUNDAR",
+                                            onClick = { selectedCurrency = "PUNDAR" },
+                                            label = { Text("PUNDAR (Testnet SAC)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
                                     Row(
                                         verticalAlignment = Alignment.Bottom,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
-                                            "₱",
+                                            if (selectedCurrency == "PUNDAR") "P" else "₱",
                                             fontSize = 24.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = StitchNavy,

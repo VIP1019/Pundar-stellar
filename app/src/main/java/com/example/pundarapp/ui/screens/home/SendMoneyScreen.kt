@@ -60,6 +60,7 @@ import java.util.UUID
 fun SendMoneyScreen(navController: NavController) {
     var recipientPhone by remember { mutableStateOf("") }
     var amount         by remember { mutableStateOf("") }
+    var selectedAsset  by remember { mutableStateOf("XLM") } // "XLM" (default) or "PUNDAR"
     var isPhpMode      by remember { mutableStateOf(true) }
     var message        by remember { mutableStateOf("") }
     var isSending      by remember { mutableStateOf(false) }
@@ -109,8 +110,9 @@ fun SendMoneyScreen(navController: NavController) {
 
     val phpRate = AppState.getPhpRate()
     val rawAmount = amount.toDoubleOrNull() ?: 0.0
-    val sendAmountPhp = if (isPhpMode) rawAmount else rawAmount * phpRate
-    val sendAmountXlm = if (isPhpMode) AppState.phpToXlm(rawAmount) else rawAmount
+    val isPundarAsset = selectedAsset == "PUNDAR"
+    val sendAmountPhp = if (isPundarAsset) rawAmount else if (isPhpMode) rawAmount else rawAmount * phpRate
+    val sendAmountXlm = if (isPundarAsset) rawAmount else if (isPhpMode) AppState.phpToXlm(rawAmount) else rawAmount
 
     // PIN confirmation dialog
     if (showPinDialog) {
@@ -124,7 +126,11 @@ fun SendMoneyScreen(navController: NavController) {
             text = {
                 Column {
                     Text(
-                        "Sending ₱${String.format("%,.2f", sendAmountPhp)} (≈ ${String.format("%,.4f", sendAmountXlm)} XLM) to $recipientPhone",
+                        if (isPundarAsset) {
+                            "Sending ${String.format("%,.4f", rawAmount)} PUNDAR (Testnet Asset) to $recipientPhone"
+                        } else {
+                            "Sending ₱${String.format("%,.2f", sendAmountPhp)} (≈ ${String.format("%,.4f", sendAmountXlm)} XLM) to $recipientPhone"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = PundarTheme.colors.textSecondary
                     )
@@ -212,25 +218,42 @@ fun SendMoneyScreen(navController: NavController) {
                                     message.ifBlank { "PUNDAR Send" },
                                     28
                                 )
-                                val result = PayStellarClient.sendPayment(
-                                    secret      = secret,
-                                    destination = recipientPk,
-                                    amountStroops = stroops,
-                                    memo        = memoForChain
-                                )
+                                val result = if (isPundarAsset) {
+                                    PayStellarClient.sendPundarAssetPayment(
+                                        secret = secret,
+                                        destination = recipientPk,
+                                        amountStroops = stroops,
+                                        memo = memoForChain
+                                    )
+                                } else {
+                                    PayStellarClient.sendPayment(
+                                        secret      = secret,
+                                        destination = recipientPk,
+                                        amountStroops = stroops,
+                                        memo        = memoForChain
+                                    )
+                                }
                                 if (result is PaymentResult.Success) {
                                     AppState.refreshWalletBalance()
-                                    AppState.processPayRoundUp(
-                                        sourceReference = result.hash,
-                                        sourceAmount = sendAmountPhp,
-                                        sourceLabel = "Send Money",
-                                        mpin = mpinInput
-                                    )
+                                    if (!isPundarAsset) {
+                                        AppState.processPayRoundUp(
+                                            sourceReference = result.hash,
+                                            sourceAmount = sendAmountPhp,
+                                            sourceLabel = "Send Money",
+                                            mpin = mpinInput
+                                        )
+                                    }
+                                    val assetLabel = if (isPundarAsset) "PUNDAR" else "XLM"
+                                    val displayAmount = if (isPundarAsset) {
+                                        "-${String.format(Locale.US, "%,.2f", rawAmount)} PUNDAR"
+                                    } else {
+                                        "-₱${String.format(Locale.US, "%,.2f", sendAmountPhp)}"
+                                    }
                                     val activity = HomeActivity(
                                         icon       = "send",
-                                        title      = "Sent to $recipientDisplayName",
-                                        subtitle   = "${message.ifBlank { "Stellar Testnet Transfer" }} (${String.format(Locale.US, "%,.4f", sendAmountXlm)} XLM)",
-                                        amount     = "-₱${String.format(Locale.US, "%,.2f", sendAmountPhp)}",
+                                        title      = "Sent $assetLabel to $recipientDisplayName",
+                                        subtitle   = "${message.ifBlank { "Stellar Testnet Transfer" }} (${String.format(Locale.US, "%,.4f", sendAmountXlm)} $assetLabel)",
+                                        amount     = displayAmount,
                                         isPositive = false,
                                         module     = "Wallet",
                                         referenceId = result.hash
@@ -271,6 +294,7 @@ fun SendMoneyScreen(navController: NavController) {
                                         destinationKey = recipientPk,
                                         amountPhp = sendAmountPhp,
                                         amountXlm = sendAmountXlm,
+                                        assetCode = if (isPundarAsset) "PUNDAR" else "XLM",
                                         note = message.ifBlank { "Money Transfer" },
                                         timestamp = System.currentTimeMillis()
                                     )
@@ -315,6 +339,18 @@ fun SendMoneyScreen(navController: NavController) {
                     onClick = {
                         if (rawAmount <= 0 || sendAmountXlm <= 0) {
                             errorMsg = "Enter a valid amount."
+                            return@PundarPrimaryButton
+                        }
+                        if (isPundarAsset) {
+                            if (!AppState.hasPundarTrustlineState.value) {
+                                errorMsg = "Your wallet has not enabled the PUNDAR Testnet trustline yet. Enable it on Home first."
+                                return@PundarPrimaryButton
+                            }
+                            if (rawAmount > AppState.pundarTokenBalance.doubleValue) {
+                                errorMsg = "Insufficient PUNDAR balance (${String.format(Locale.US, "%,.2f", AppState.pundarTokenBalance.doubleValue)} PUNDAR available)."
+                                return@PundarPrimaryButton
+                            }
+                            showPinDialog = true
                             return@PundarPrimaryButton
                         }
                         val roundUpPhp = AppState.calculateRoundUpAmount(sendAmountPhp)
@@ -542,6 +578,26 @@ fun SendMoneyScreen(navController: NavController) {
                 }
             }
 
+            // Asset selector (XLM default vs PUNDAR Testnet Token)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !isPundarAsset,
+                    onClick  = { selectedAsset = "XLM"; amount = ""; errorMsg = null },
+                    label    = { Text("XLM (PHP)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                )
+                FilterChip(
+                    selected = isPundarAsset,
+                    onClick  = { selectedAsset = "PUNDAR"; isPhpMode = false; amount = ""; errorMsg = null },
+                    label    = {
+                        Text(
+                            "PUNDAR (${String.format(Locale.US, "%,.2f", AppState.pundarTokenBalance.doubleValue)})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                )
+            }
+
             // Amount field
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -549,39 +605,53 @@ fun SendMoneyScreen(navController: NavController) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (isPhpMode) "Amount (PHP)" else "Amount (XLM)",
+                    if (isPundarAsset) "Amount (PUNDAR)" else if (isPhpMode) "Amount (PHP)" else "Amount (XLM)",
                     style = MaterialTheme.typography.labelMedium,
                     color = PundarTheme.colors.textSecondary,
                     fontWeight = FontWeight.Medium
                 )
-                Text(
-                    text = if (isPhpMode) "Switch to XLM" else "Switch to PHP (₱)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Blue400,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable {
-                        isPhpMode = !isPhpMode
-                        amount = ""
-                    }
-                )
+                if (!isPundarAsset) {
+                    Text(
+                        text = if (isPhpMode) "Switch to XLM" else "Switch to PHP (₱)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Blue400,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable {
+                            isPhpMode = !isPhpMode
+                            amount = ""
+                        }
+                    )
+                }
             }
             OutlinedTextField(
                 value         = amount,
                 onValueChange = {
-                    val regex = if (isPhpMode) Regex("^\\d*\\.?\\d{0,2}$") else Regex("^\\d*\\.?\\d{0,7}$")
+                    val regex = if (!isPundarAsset && isPhpMode) Regex("^\\d*\\.?\\d{0,2}$") else Regex("^\\d*\\.?\\d{0,7}$")
                     if (it.isEmpty() || it.matches(regex)) amount = it
                 },
-                placeholder   = { Text(if (isPhpMode) "₱ 0.00" else "0.00 XLM", color = PundarTheme.colors.textDim) },
+                placeholder   = {
+                    Text(
+                        if (isPundarAsset) "0.00 PUNDAR" else if (isPhpMode) "₱ 0.00" else "0.00 XLM",
+                        color = PundarTheme.colors.textDim
+                    )
+                },
                 leadingIcon   = {
                     Text(
-                        if (isPhpMode) "₱" else "XLM",
+                        if (isPundarAsset) "PUNDAR" else if (isPhpMode) "₱" else "XLM",
                         color = PundarTheme.colors.textSecondary,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(start = 12.dp)
                     )
                 },
                 supportingText = {
-                    if (rawAmount > 0.0) {
+                    if (isPundarAsset) {
+                        val balMsg = if (AppState.hasPundarTrustlineState.value) {
+                            "Available: ${String.format("%,.4f", AppState.pundarTokenBalance.doubleValue)} PUNDAR (Testnet Issued Asset)"
+                        } else {
+                            "PUNDAR trustline not enabled yet. Enable it on Home first."
+                        }
+                        Text(balMsg, color = PundarTheme.colors.brandPrimary, fontWeight = FontWeight.Medium)
+                    } else if (rawAmount > 0.0) {
                         Text(
                             text = if (isPhpMode)
                                 "≈ ${String.format("%,.4f", sendAmountXlm)} XLM will be sent on Stellar"
@@ -697,6 +767,7 @@ private data class StellarTransferReceipt(
     val destinationKey: String,
     val amountPhp: Double,
     val amountXlm: Double,
+    val assetCode: String = "XLM",
     val note: String = "Money Transfer",
     val timestamp: Long = System.currentTimeMillis()
 )
@@ -878,13 +949,21 @@ private fun OfficialTransferReceiptView(
             Spacer(Modifier.height(16.dp))
 
             Text(
-                "₱${String.format(Locale.US, "%,.2f", receipt.amountPhp)}",
+                if (receipt.assetCode == "PUNDAR") {
+                    "${String.format(Locale.US, "%,.2f", receipt.amountXlm)} PUNDAR"
+                } else {
+                    "₱${String.format(Locale.US, "%,.2f", receipt.amountPhp)}"
+                },
                 fontSize = 36.sp,
                 fontWeight = FontWeight.Black,
                 color = Color(0xFF0F172A)
             )
             Text(
-                "${String.format(Locale.US, "%,.4f", receipt.amountXlm)} XLM · Stellar Testnet",
+                if (receipt.assetCode == "PUNDAR") {
+                    "Issued Asset (GCAF5B…H3L57) · Stellar Testnet"
+                } else {
+                    "${String.format(Locale.US, "%,.4f", receipt.amountXlm)} XLM · Stellar Testnet"
+                },
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color(0xFF059669),

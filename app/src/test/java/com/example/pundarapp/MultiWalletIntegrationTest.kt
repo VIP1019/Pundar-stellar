@@ -200,4 +200,17 @@ class MultiWalletIntegrationTest {
         assertEquals(2, afterPayout.currentRound)
         assertTrue(afterPayout.paidRounds.contains(1))
     }
+
+    @Test
+    fun pundarAssetIdentifiers_matchConfiguredTestnetIssuerAndSac() {
+        assertEquals("PUNDAR", com.example.pundarapp.data.stellar.StellarWalletManager.CIRCLE_ASSET_CODE)
+        assertEquals(
+            "GCAF5BKYUJGBPVMVOKKKLQMIHSGFGBB2D32L62N2LPRCZWSXJGIH3L57",
+            com.example.pundarapp.data.stellar.StellarWalletManager.CIRCLE_ASSET_ISSUER
+        )
+        assertEquals(
+            "CBORS4GVXZEHK46DUBRAQX7ZC6URRK6VXOU6JRKRQQN2HYTQYRET6MQD",
+            com.example.pundarapp.data.stellar.StellarWalletManager.CIRCLE_ASSET_SAC_ID
+        )
+    }
 }
