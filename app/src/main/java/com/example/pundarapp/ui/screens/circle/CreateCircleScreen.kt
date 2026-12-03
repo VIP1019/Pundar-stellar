@@ -10,15 +10,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +33,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,11 +83,12 @@ fun CreateCircleScreen(navController: NavController) {
     // Wizard sub-step: 0 = Step 1 of 5 (Parameters), 1 = Step 1B (Invite Members / Member Allocation)
     var currentSubStep by remember { mutableIntStateOf(0) }
 
-    var circleName by remember { mutableStateOf("") }
+    var circleName by rememberSaveable { mutableStateOf("") }
+    var circleNameError by remember { mutableStateOf<String?>(null) }
     var contributionAmount by remember { mutableStateOf("1000") }
     var selectedFrequency by remember { mutableStateOf("Bi-weekly") } // "Bi-weekly", "Monthly", or "Custom"
     var customDaysInput by remember { mutableStateOf("10") }
-    var selectedCurrency by remember { mutableStateOf("PHP") }
+    var selectedCurrency by remember { mutableStateOf("XLM") }
     var payoutOrderType by remember { mutableStateOf("Predetermined Fixed Rotation") }
     var targetCapacity by remember { mutableIntStateOf(2) }
 
@@ -100,6 +105,8 @@ fun CreateCircleScreen(navController: NavController) {
 
     // Registered users loaded from Firestore + Frequent PUNDAR contacts
     var frequentContacts by remember { mutableStateOf<List<AuthRepository.UserData>>(emptyList()) }
+    var contactSearchQuery by remember { mutableStateOf("") }
+    var showAllContacts by remember { mutableStateOf(false) }
 
     val selectedMembers = remember {
         mutableStateListOf(
@@ -132,6 +139,17 @@ fun CreateCircleScreen(navController: NavController) {
                 pundarScore = myScore,
                 isBanned = isCurrentUserBanned
             )
+        }
+    }
+
+    var showEnablePundarDialog by remember { mutableStateOf(false) }
+    var pundarMpinInput by remember { mutableStateOf("") }
+    var isEnablingPundar by remember { mutableStateOf(false) }
+    var pundarTrustlineError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(AppState.hasPundarTrustlineState.value) {
+        if (AppState.hasPundarTrustlineState.value && validationError?.contains("trustline", ignoreCase = true) == true) {
+            validationError = null
         }
     }
 
@@ -208,18 +226,9 @@ fun CreateCircleScreen(navController: NavController) {
         else -> "${customCycleDays * exactParticipantCount} Days ($exactParticipantCount rounds · Every $customCycleDays d)"
     }
 
-    // Strict Minimum Balance Calculation
-    val requiredContributionXlm = when {
-        selectedCurrency == "PHP" -> AppState.phpToXlm(fixedContribution)
-        else -> fixedContribution
-    }
-    val minRequiredBalanceXlm = requiredContributionXlm + CircleContractRules.NEW_USER_MIN_RESERVE_XLM
-    val minRequiredBalancePhp = AppState.xlmToPhp(minRequiredBalanceXlm)
-    val hasMinimumBalance = if (selectedCurrency == "PUNDAR") {
-        AppState.hasPundarTrustlineState.value && AppState.pundarTokenBalance.doubleValue >= fixedContribution
-    } else {
-        AppState.walletBalance.value >= minRequiredBalanceXlm
-    }
+    // Native Stellar Testnet XLM (no custom token trustline required)
+    val hasXlmFeeReserve = AppState.walletBalance.value >= CircleContractRules.NEW_USER_MIN_RESERVE_XLM
+    val hasMinimumBalance = hasXlmFeeReserve
 
     val inviteIdPreview = remember(circleName) {
         "bb-${UUID.nameUUIDFromBytes(circleName.toByteArray()).toString().take(4)}"
@@ -250,17 +259,6 @@ fun CreateCircleScreen(navController: NavController) {
     fun tryAddUserToCircle(user: AuthRepository.UserData) {
         directLookupError = null
         validationError = null
-        if (user.isCircleBanned) {
-            val reason = user.circleBanReason.ifBlank { "previous failed Circle payment" }
-            directLookupError = "Banned Member: ${user.name} cannot join any Circle ($reason)."
-            Toast.makeText(context, directLookupError, Toast.LENGTH_LONG).show()
-            return
-        }
-        if (user.walletBalance > 0.0 && user.walletBalance < minRequiredBalanceXlm) {
-            directLookupError = "Strict Minimum Balance Not Met: ${user.name} has ${String.format("%,.2f", user.walletBalance)} XLM, but joining requires at least ${String.format("%,.2f", minRequiredBalanceXlm)} XLM (1 round + reserve)."
-            Toast.makeText(context, directLookupError, Toast.LENGTH_LONG).show()
-            return
-        }
         if (selectedMembers.any { it.userId == user.phone || it.name.equals(user.name, ignoreCase = true) }) {
             directLookupError = "${user.name} is already allocated a slot in this Circle."
             return
@@ -295,12 +293,8 @@ fun CreateCircleScreen(navController: NavController) {
     }
 
     fun submitCircleProposal() {
-        if (isCurrentUserBanned) {
-            validationError = "You are currently banned from creating or joining Circles due to a failed payment."
-            return
-        }
-        if (!hasMinimumBalance) {
-            validationError = "Strict Minimum Balance Required: You need at least ${String.format("%,.2f", minRequiredBalanceXlm)} XLM (≈ ₱${String.format("%,.2f", minRequiredBalancePhp)}) in your wallet to create this Circle."
+        if (!hasXlmFeeReserve) {
+            validationError = "XLM Network Fee Reserve Required: Keep at least ${String.format(Locale.US, "%,.2f", CircleContractRules.NEW_USER_MIN_RESERVE_XLM)} XLM for Stellar Testnet transaction fees."
             return
         }
         isSubmitting = true
@@ -413,7 +407,7 @@ fun CreateCircleScreen(navController: NavController) {
                         icon = "savings",
                         title = newCircle.name,
                         subtitle = "Circle Proposal Sent (Terms v1 · ${configuredMembers.size} members)",
-                        amount = "₱${String.format(Locale.US, "%,.2f", finalPayoutPerRound)} / round",
+                        amount = "${String.format(Locale.US, "%,.2f", finalPayoutPerRound)} XLM / round",
                         isPositive = true,
                         module = "Circle"
                     )
@@ -519,10 +513,10 @@ fun CreateCircleScreen(navController: NavController) {
     // ── 12-CLAUSE TERMS & CONDITIONS MODAL (Modules 1 & 2 a–l) ───────
     if (showContractClausesDialog) {
         val clauses = CircleContractRules.getClauses(
-            contributionFormatted = "₱${String.format(Locale.US, "%,.2f", fixedContribution)} / round",
+            contributionFormatted = "${String.format(Locale.US, "%,.2f", fixedContribution)} XLM / round",
             scheduleText = scheduleText,
             payoutOrderType = payoutOrderType,
-            payoutFormatted = "₱${String.format(Locale.US, "%,.2f", fixedContribution * selectedMembers.size.coerceAtLeast(2))}"
+            payoutFormatted = "${String.format(Locale.US, "%,.2f", fixedContribution * selectedMembers.size.coerceAtLeast(2))} XLM"
         )
         Dialog(
             onDismissRequest = { showContractClausesDialog = false },
@@ -667,13 +661,88 @@ fun CreateCircleScreen(navController: NavController) {
         }
     }
 
+    if (showEnablePundarDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isEnablingPundar) showEnablePundarDialog = false },
+            title = {
+                Text(
+                    "Enable PUNDAR Asset",
+                    fontWeight = FontWeight.Bold,
+                    color = StitchTextPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter your 4-digit MPIN to sign the Stellar Testnet PUNDAR trustline transaction.",
+                        fontSize = 13.sp,
+                        color = StitchTextSecondary
+                    )
+                    OutlinedTextField(
+                        value = pundarMpinInput,
+                        onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pundarMpinInput = it },
+                        label = { Text("4-Digit MPIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        enabled = !isEnablingPundar,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    pundarTrustlineError?.let { err ->
+                        Text(
+                            err,
+                            color = Color(0xFFDC2626),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pundarMpinInput.length != 4) {
+                            pundarTrustlineError = "Enter your 4-digit MPIN."
+                            return@Button
+                        }
+                        isEnablingPundar = true
+                        pundarTrustlineError = null
+                        scope.launch {
+                            val res = AppState.enablePundarTrustline(pundarMpinInput)
+                            isEnablingPundar = false
+                            if (res.isSuccess) {
+                                showEnablePundarDialog = false
+                                pundarMpinInput = ""
+                                Toast.makeText(context, "PUNDAR Testnet trustline enabled!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                pundarTrustlineError = res.exceptionOrNull()?.message ?: "Failed to enable PUNDAR trustline."
+                            }
+                        }
+                    },
+                    enabled = !isEnablingPundar && pundarMpinInput.length == 4,
+                    colors = ButtonDefaults.buttonColors(containerColor = StitchNavy)
+                ) {
+                    Text(if (isEnablingPundar) "Enabling..." else "Enable PUNDAR", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showEnablePundarDialog = false },
+                    enabled = !isEnablingPundar
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     // ── CONFIRM & SIGN 12-CLAUSE PROPOSAL DIALOG ──────────────────────
     if (showConfirmContractSubmitDialog) {
         val clauses = CircleContractRules.getClauses(
-            contributionFormatted = "₱${String.format(Locale.US, "%,.2f", fixedContribution)} / round",
+            contributionFormatted = "${String.format(Locale.US, "%,.2f", fixedContribution)} XLM / round",
             scheduleText = scheduleText,
             payoutOrderType = payoutOrderType,
-            payoutFormatted = "₱${String.format(Locale.US, "%,.2f", fixedContribution * selectedMembers.size)}"
+            payoutFormatted = "${String.format(Locale.US, "%,.2f", fixedContribution * selectedMembers.size)} XLM"
         )
         Dialog(
             onDismissRequest = { if (!isSubmitting) showConfirmContractSubmitDialog = false },
@@ -746,6 +815,7 @@ fun CreateCircleScreen(navController: NavController) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -758,7 +828,7 @@ fun CreateCircleScreen(navController: NavController) {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 280.dp),
+                                .heightIn(max = 240.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(clauses.size) { idx ->
@@ -1043,14 +1113,10 @@ fun CreateCircleScreen(navController: NavController) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (isCurrentUserBanned) Color(0xFFFEF2F2)
-                        else if (!hasMinimumBalance) Color(0xFFFFFBEB)
-                        else Color(0xFFECFDF5),
+                        color = if (!hasMinimumBalance) Color(0xFFFFFBEB) else Color(0xFFECFDF5),
                         border = BorderStroke(
                             1.dp,
-                            if (isCurrentUserBanned) Color(0xFFFECACA)
-                            else if (!hasMinimumBalance) Color(0xFFFDE68A)
-                            else Color(0xFFA7F3D0)
+                            if (!hasMinimumBalance) Color(0xFFFDE68A) else Color(0xFFA7F3D0)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1062,24 +1128,15 @@ fun CreateCircleScreen(navController: NavController) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = when {
-                                        isCurrentUserBanned -> "Circle Participation Banned (Failed Payment)"
-                                        !hasMinimumBalance -> "Strict Minimum Balance Check: Need ${String.format(Locale.US, "%,.2f", minRequiredBalanceXlm)} XLM"
+                                        !hasXlmFeeReserve -> "Need ${String.format(Locale.US, "%,.2f", CircleContractRules.NEW_USER_MIN_RESERVE_XLM)} XLM for network fees"
                                         else -> "Standing Verified • PUNDAR Score: $myScore pts"
                                     },
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
-                                    color = when {
-                                        isCurrentUserBanned -> Color(0xFF991B1B)
-                                        !hasMinimumBalance -> Color(0xFF92400E)
-                                        else -> Color(0xFF065F46)
-                                    }
+                                    color = if (!hasMinimumBalance) Color(0xFF92400E) else Color(0xFF065F46)
                                 )
                                 Text(
-                                    text = if (isCurrentUserBanned) {
-                                        "Reason: ${AppState.circleBanReason.value.ifBlank { "Missed scheduled Circle contribution" }}. Rehabilitate on the Circle dashboard."
-                                    } else {
-                                        "Wallet: ${String.format(Locale.US, "%,.2f", AppState.walletBalance.value)} XLM • Min required to join/create: ${String.format(Locale.US, "%,.2f", minRequiredBalanceXlm)} XLM"
-                                    },
+                                    text = "Main Wallet: ${String.format(Locale.US, "%,.2f", AppState.walletBalance.value)} XLM • Stellar Testnet",
                                     fontSize = 11.sp,
                                     color = StitchTextSecondary
                                 )
@@ -1131,7 +1188,12 @@ fun CreateCircleScreen(navController: NavController) {
                                     Spacer(Modifier.height(4.dp))
                                     OutlinedTextField(
                                         value = circleName,
-                                        onValueChange = { circleName = it },
+                                        onValueChange = {
+                                            circleName = it
+                                            if (it.isNotBlank()) circleNameError = null
+                                        },
+                                        isError = circleNameError != null,
+                                        supportingText = circleNameError?.let { err -> { Text(err, fontSize = 11.sp) } },
                                         placeholder = { Text("Enter Circle Name (e.g. Monthly Paluwagan)", fontSize = 12.sp) },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
@@ -1170,16 +1232,17 @@ fun CreateCircleScreen(navController: NavController) {
                                         letterSpacing = 0.8.sp
                                     )
                                     Spacer(Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilterChip(
-                                            selected = selectedCurrency == "PHP",
-                                            onClick = { selectedCurrency = "PHP" },
-                                            label = { Text("PHP (XLM SAC)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
-                                        )
-                                        FilterChip(
-                                            selected = selectedCurrency == "PUNDAR",
-                                            onClick = { selectedCurrency = "PUNDAR" },
-                                            label = { Text("PUNDAR (Testnet SAC)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFFEFF6FF),
+                                        border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+                                    ) {
+                                        Text(
+                                            "XLM (Testnet SAC) • CDLZFC...GCYSC",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = StitchNavy,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                         )
                                     }
                                     Spacer(Modifier.height(8.dp))
@@ -1188,8 +1251,8 @@ fun CreateCircleScreen(navController: NavController) {
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
-                                            if (selectedCurrency == "PUNDAR") "P" else "₱",
-                                            fontSize = 24.sp,
+                                            "P",
+                                            fontSize = 22.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = StitchNavy,
                                             modifier = Modifier.padding(bottom = 8.dp, end = 6.dp)
@@ -1206,8 +1269,8 @@ fun CreateCircleScreen(navController: NavController) {
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                             suffix = {
                                                 Text(
-                                                    "/ round",
-                                                    fontSize = 13.sp,
+                                                    "XLM / round",
+                                                    fontSize = 12.sp,
                                                     color = StitchTextSecondary,
                                                     fontWeight = FontWeight.SemiBold
                                                 )
@@ -1226,10 +1289,58 @@ fun CreateCircleScreen(navController: NavController) {
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     Text(
-                                        "Equal deposit required from each member each cycle (≈ ${String.format(Locale.US, "%,.2f", requiredContributionXlm)} XLM).",
-                                        fontSize = 12.sp,
+                                        "Equal deposit required from each member each cycle (${String.format(Locale.US, "%,.2f", fixedContribution)} XLM). Stellar Testnet asset — no real-world monetary value.",
+                                        fontSize = 11.sp,
                                         color = StitchTextSecondary
                                     )
+                                    Spacer(Modifier.height(10.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = StitchBlueLight,
+                                        border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "Payout per Round ($exactParticipantCount members)",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = StitchTextSecondary
+                                                )
+                                                Text(
+                                                    "${String.format(Locale.US, "%,.2f", potPerRound)} XLM",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = StitchNavy
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "Total Circle Payout ($exactParticipantCount rounds)",
+                                                    fontSize = 11.sp,
+                                                    color = StitchTextSecondary
+                                                )
+                                                Text(
+                                                    "${String.format(Locale.US, "%,.2f", totalCirclePool)} XLM",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = StitchBlue
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -1539,13 +1650,13 @@ fun CreateCircleScreen(navController: NavController) {
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "₱${String.format(Locale.US, "%,.2f", potPerRound)}",
+                                    "${String.format(Locale.US, "%,.2f", potPerRound)} XLM",
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = StitchNavy
                                 )
                                 Text(
-                                    "₱${String.format(Locale.US, "%,.0f", fixedContribution)} x ${maxOf(selectedMembers.size, 2)} members",
+                                    "${String.format(Locale.US, "%,.0f", fixedContribution)} XLM x ${maxOf(selectedMembers.size, 2)} members",
                                     fontSize = 11.sp,
                                     color = StitchTextSecondary
                                 )
@@ -1567,7 +1678,7 @@ fun CreateCircleScreen(navController: NavController) {
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "₱${String.format(Locale.US, "%,.2f", totalCirclePool)}",
+                                    "${String.format(Locale.US, "%,.2f", totalCirclePool)} XLM",
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = StitchTextPrimary
@@ -1738,7 +1849,7 @@ fun CreateCircleScreen(navController: NavController) {
                                         }
                                     }
                                     Text(
-                                        "₱${String.format(Locale.US, "%,.0f", potPerRound)}",
+                                        "${String.format(Locale.US, "%,.0f", potPerRound)} XLM",
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color(0xFF60A5FA)
@@ -1852,7 +1963,7 @@ fun CreateCircleScreen(navController: NavController) {
 
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        "₱${String.format(Locale.US, "%,.0f", potPerRound)}",
+                                        "${String.format(Locale.US, "%,.0f", potPerRound)} XLM",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 14.sp,
                                         color = StitchNavy
@@ -1942,10 +2053,13 @@ fun CreateCircleScreen(navController: NavController) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
-                                if (circleName.isBlank()) {
-                                    Toast.makeText(context, "Please enter a Circle name.", Toast.LENGTH_SHORT).show()
+                                val trimmedName = circleName.trim()
+                                if (trimmedName.isEmpty()) {
+                                    circleNameError = "Please enter a Circle name."
                                     return@Button
                                 }
+                                circleName = trimmedName
+                                circleNameError = null
                                 if (fixedContribution <= 0.0) {
                                     Toast.makeText(context, "Contribution amount must be greater than zero.", Toast.LENGTH_SHORT).show()
                                     return@Button
@@ -2093,7 +2207,7 @@ fun CreateCircleScreen(navController: NavController) {
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            "₱${String.format(Locale.US, "%,.2f", fixedContribution)} / round",
+                                            "${String.format(Locale.US, "%,.2f", fixedContribution)} XLM / round",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = StitchTextPrimary
@@ -2629,7 +2743,7 @@ fun CreateCircleScreen(navController: NavController) {
                                             type = "text/plain"
                                             putExtra(
                                                 Intent.EXTRA_TEXT,
-                                                "You're invited to join '$circleName' on PUNDAR Circle (Stellar Soroban Testnet). Contribution: ₱${String.format(Locale.US, "%,.2f", fixedContribution)} / round ($selectedFrequency). Review & opt in: https://$deepLinkUrl"
+                                                "You're invited to join '$circleName' on PUNDAR Circle (Stellar Soroban Testnet). Contribution: ${String.format(Locale.US, "%,.2f", fixedContribution)} XLM / round ($selectedFrequency). Review & opt in: https://$deepLinkUrl"
                                             )
                                         }
                                         context.startActivity(Intent.createChooser(shareIntent, "Share Circle Invitation"))
@@ -2673,24 +2787,61 @@ fun CreateCircleScreen(navController: NavController) {
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        "Frequent PUNDAR Contacts",
+                                        "Search PUNDAR Contacts",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 15.sp,
                                         color = StitchTextPrimary
                                     )
                                 }
-                                Text(
-                                    "RECENT",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = StitchTextSecondary
-                                )
+                                if (frequentContacts.isNotEmpty() && contactSearchQuery.isBlank()) {
+                                    TextButton(
+                                        onClick = { showAllContacts = !showAllContacts },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text(
+                                            if (showAllContacts) "Minimize" else "Browse (${frequentContacts.size})",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = StitchBlue
+                                        )
+                                    }
+                                }
                             }
-                            Text(
-                                "Only registered and verified PUNDAR accounts are shown below. Members with failed payments are banned from joining.",
-                                fontSize = 12.sp,
-                                color = StitchTextSecondary
+
+                            OutlinedTextField(
+                                value = contactSearchQuery,
+                                onValueChange = { contactSearchQuery = it },
+                                placeholder = { Text("Search by name, phone, or Stellar key", fontSize = 12.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Search, contentDescription = null, tint = StitchTextSecondary, modifier = Modifier.size(18.dp))
+                                },
+                                trailingIcon = {
+                                    if (contactSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { contactSearchQuery = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = StitchTextSecondary, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = StitchNavy,
+                                    unfocusedBorderColor = StitchBorder
+                                )
                             )
+
+                            val normalizedSearch = contactSearchQuery.trim()
+                            val displayedContacts = when {
+                                normalizedSearch.isNotBlank() -> frequentContacts.filter {
+                                    it.name.contains(normalizedSearch, ignoreCase = true) ||
+                                        it.phone.contains(normalizedSearch, ignoreCase = true) ||
+                                        it.stellarPublicKey?.contains(normalizedSearch, ignoreCase = true) == true
+                                }.take(15)
+                                showAllContacts -> frequentContacts
+                                else -> emptyList()
+                            }
 
                             if (frequentContacts.isEmpty()) {
                                 Surface(
@@ -2706,13 +2857,24 @@ fun CreateCircleScreen(navController: NavController) {
                                         modifier = Modifier.padding(14.dp)
                                     )
                                 }
+                            } else if (normalizedSearch.isBlank() && !showAllContacts) {
+                                Text(
+                                    "Type a name, phone number, or Stellar key above to find registered PUNDAR users.",
+                                    fontSize = 12.sp,
+                                    color = StitchTextSecondary
+                                )
+                            } else if (displayedContacts.isEmpty()) {
+                                Text(
+                                    "No registered PUNDAR account matches \"$normalizedSearch\".",
+                                    fontSize = 12.sp,
+                                    color = StitchTextSecondary
+                                )
                             }
 
-                            frequentContacts.forEach { contact ->
+                            displayedContacts.forEach { contact ->
                                 val isAdded = selectedMembers.any {
                                     it.userId == contact.phone || it.name.equals(contact.name, ignoreCase = true)
                                 }
-                                val isBanned = contact.isCircleBanned
                                 val initials = contact.name.trim().split(" ")
                                     .filter { it.isNotBlank() }
                                     .let { parts ->
@@ -2722,11 +2884,8 @@ fun CreateCircleScreen(navController: NavController) {
 
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = if (isBanned) Color(0xFFFEF2F2) else StitchSurfaceBg,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isBanned) Color(0xFFFECACA) else StitchBorder
-                                    ),
+                                    color = StitchSurfaceBg,
+                                    border = BorderStroke(1.dp, StitchBorder),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -2737,7 +2896,7 @@ fun CreateCircleScreen(navController: NavController) {
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(CircleShape)
-                                                .background(if (isBanned) Color(0xFFDC2626) else StitchNavy),
+                                                .background(StitchNavy),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
@@ -2754,12 +2913,15 @@ fun CreateCircleScreen(navController: NavController) {
                                                     contact.name,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 13.sp,
-                                                    color = StitchTextPrimary
+                                                    color = StitchTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
                                                 )
                                                 Spacer(Modifier.width(6.dp))
                                                 Surface(
                                                     shape = RoundedCornerShape(6.dp),
-                                                    color = if (isBanned) Color(0xFFFEE2E2) else Color(0xFFFEF3C7)
+                                                    color = Color(0xFFFEF3C7)
                                                 ) {
                                                     Row(
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -2768,7 +2930,7 @@ fun CreateCircleScreen(navController: NavController) {
                                                         Icon(
                                                             Icons.Filled.Star,
                                                             contentDescription = null,
-                                                            tint = if (isBanned) Color(0xFFDC2626) else Color(0xFFD97706),
+                                                            tint = Color(0xFFD97706),
                                                             modifier = Modifier.size(11.dp)
                                                         )
                                                         Spacer(Modifier.width(2.dp))
@@ -2776,16 +2938,17 @@ fun CreateCircleScreen(navController: NavController) {
                                                             "${contact.pundarScore}",
                                                             fontSize = 10.sp,
                                                             fontWeight = FontWeight.ExtraBold,
-                                                            color = if (isBanned) Color(0xFF991B1B) else Color(0xFFB45309)
+                                                            color = Color(0xFFB45309),
+                                                            maxLines = 1,
+                                                            softWrap = false
                                                         )
                                                     }
                                                 }
                                             }
                                             Text(
-                                                if (isBanned) "BANNED • ${contact.circleBanReason.ifBlank { "Failed previous Circle payment" }}"
-                                                else "@${contact.name.lowercase().replace(" ", "")} • ${contact.phone}",
+                                                "@${contact.name.lowercase().replace(" ", "")} • ${contact.phone}",
                                                 fontSize = 11.sp,
-                                                color = if (isBanned) Color(0xFFDC2626) else StitchTextSecondary,
+                                                color = StitchTextSecondary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -2794,21 +2957,6 @@ fun CreateCircleScreen(navController: NavController) {
                                         Spacer(Modifier.width(8.dp))
 
                                         when {
-                                            isBanned -> {
-                                                Surface(
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    color = Color(0xFFFEE2E2),
-                                                    border = BorderStroke(1.dp, Color(0xFFFCA5A5))
-                                                ) {
-                                                    Text(
-                                                        "Banned",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color(0xFF991B1B),
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                                    )
-                                                }
-                                            }
                                             isAdded -> {
                                                 Surface(
                                                     onClick = {
@@ -2911,7 +3059,7 @@ fun CreateCircleScreen(navController: NavController) {
                                 agreedToAll12Clauses = true
                                 showConfirmContractSubmitDialog = true
                             },
-                            enabled = !isSubmitting && !isCurrentUserBanned,
+                            enabled = !isSubmitting,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(54.dp),

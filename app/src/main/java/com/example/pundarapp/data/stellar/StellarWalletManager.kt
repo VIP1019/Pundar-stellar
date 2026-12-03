@@ -190,6 +190,26 @@ object StellarWalletManager {
         }
     }
 
+    /**
+     * Fetches the live PUNDAR trustline status and balance from Stellar Testnet Horizon,
+     * surfacing Horizon/network errors instead of silently defaulting to 0.0.
+     */
+    suspend fun fetchPundarAssetStatus(publicKey: String): Result<Pair<Boolean, Double>> = withContext(Dispatchers.IO) {
+        try {
+            val server = Server(HORIZON_URL)
+            val account = server.accounts().account(publicKey)
+            val entry = account.balances.find {
+                it.assetCode == CIRCLE_ASSET_CODE && it.assetIssuer == CIRCLE_ASSET_ISSUER
+            }
+            val hasTrustline = entry != null
+            val bal = entry?.balance?.toDoubleOrNull() ?: 0.0
+            Result.success(hasTrustline to bal)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching PUNDAR asset status from Horizon", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun establishPundarTrustline(
         publicKey: String,
         encryptedSeed: String,
@@ -529,31 +549,8 @@ object StellarWalletManager {
                 }
             }
 
-            val isPundarCircle = circleCurrency.equals(CIRCLE_ASSET_CODE, ignoreCase = true)
-            if (isPundarCircle) {
-                val missingTrustline = allAddresses.firstOrNull { !hasPundarTrustline(it) }
-                if (missingTrustline != null) {
-                    return@withContext Result.failure(
-                        Exception(
-                            "Member ${missingTrustline.take(6)}...${missingTrustline.takeLast(4)} has not enabled the PUNDAR Testnet trustline yet. All participants must enable PUNDAR before activating a PUNDAR Circle."
-                        )
-                    )
-                }
-                val insufficientMember = allAddresses.firstOrNull { getPundarBalance(it) < contributionAmountXlm }
-                if (insufficientMember != null) {
-                    val actualBal = getPundarBalance(insufficientMember)
-                    return@withContext Result.failure(
-                        Exception(
-                            "Insufficient PUNDAR balance for ${insufficientMember.take(6)}...${insufficientMember.takeLast(4)} " +
-                                "(has ${String.format(java.util.Locale.US, "%,.2f", actualBal)} PUNDAR, needs ${String.format(java.util.Locale.US, "%,.2f", contributionAmountXlm)} PUNDAR). " +
-                                "Obtain Testnet PUNDAR from the authorized issuer ($CIRCLE_ASSET_ISSUER) before activating."
-                        )
-                    )
-                }
-            }
-
-            // Never silently substitute NATIVE_SAC_ID for a PUNDAR Circle
-            val chosenTokenAddress = if (isPundarCircle) CIRCLE_ASSET_SAC_ID else NATIVE_SAC_ID
+            // Native Stellar Testnet XLM SAC (no custom token trustline required)
+            val chosenTokenAddress = NATIVE_SAC_ID
 
             val sorobanRes = createCircle(
                 adminPublicKey = adminPublicKey,
@@ -604,21 +601,14 @@ object StellarWalletManager {
             if (sorobanCircleId <= 0L) {
                 return@withContext Result.failure(Exception("Circle is not deployed on Soroban (invalid sorobanCircleId)."))
             }
-            if (circleCurrency.equals(CIRCLE_ASSET_CODE, ignoreCase = true)) {
-                if (!hasPundarTrustline(memberPublicKey)) {
-                    return@withContext Result.failure(
-                        Exception("Enable the PUNDAR Testnet trustline on Home before contributing to a PUNDAR Circle.")
+            val currentXlm = getXlmBalance(memberPublicKey)
+            if (currentXlm < amountXlm + 1.0) {
+                return@withContext Result.failure(
+                    Exception(
+                        "Insufficient XLM balance (${String.format(java.util.Locale.US, "%,.2f", currentXlm)} XLM available, " +
+                            "${String.format(java.util.Locale.US, "%,.2f", amountXlm)} XLM contribution + 1.00 XLM fee reserve required)."
                     )
-                }
-                val currentPundar = getPundarBalance(memberPublicKey)
-                if (currentPundar < amountXlm) {
-                    return@withContext Result.failure(
-                        Exception(
-                            "Insufficient PUNDAR balance (${String.format(java.util.Locale.US, "%,.2f", currentPundar)} PUNDAR available, " +
-                                "${String.format(java.util.Locale.US, "%,.2f", amountXlm)} PUNDAR required). Obtain PUNDAR from the authorized Testnet issuer ($CIRCLE_ASSET_ISSUER) and retry."
-                        )
-                    )
-                }
+                )
             }
             val res = contributeToCircle(
                 memberPublicKey = memberPublicKey,
@@ -966,28 +956,26 @@ object StellarWalletManager {
                 args
             ).build()
 
+            // Build once so sourceAccount.sequenceNumber is incremented only once (seq + 1)
+            val baseTransaction = TransactionBuilder(sourceAccount, Network.TESTNET)
+                .addOperation(invokeOp)
+                .setTimeout(180L)
+                .setBaseFee(Transaction.MIN_BASE_FEE)
+                .build()
+
             // Preflight (Simulation) with 30s timeout
             Log.d(TAG, "Simulating transaction...")
             val simulateResponse = withTimeout(30000) {
-                val transactionPreflight = TransactionBuilder(sourceAccount, Network.TESTNET)
-                        .addOperation(invokeOp)
-                        .setTimeout(180L)
-                        .setBaseFee(Transaction.MIN_BASE_FEE)
-                        .build()
-                sorobanServer.simulateTransaction(transactionPreflight)
+                sorobanServer.simulateTransaction(baseTransaction)
             }
-            
+
             if (simulateResponse.error != null) {
                 Log.e(TAG, "Simulation error: ${simulateResponse.error}")
                 return@withContext Result.failure(Exception("Soroban simulation rejected: ${simulateResponse.error}"))
             }
 
             val preparedTransaction = sorobanServer.prepareTransaction(
-                TransactionBuilder(sourceAccount, Network.TESTNET)
-                    .addOperation(invokeOp)
-                    .setTimeout(180L)
-                    .setBaseFee(Transaction.MIN_BASE_FEE)
-                    .build(),
+                baseTransaction,
                 simulateResponse
             )
 
@@ -1000,9 +988,15 @@ object StellarWalletManager {
 
             when (sendResponse.status) {
                 SendTransactionResponse.SendTransactionStatus.ERROR -> {
-                    val detail = sendResponse.errorResultXdr ?: "Unknown Soroban submission error"
-                    Log.e(TAG, "Send error: $detail")
-                    return@withContext Result.failure(Exception("Soroban submission error: $detail"))
+                    val rawXdr = sendResponse.errorResultXdr ?: "Unknown Soroban submission error"
+                    val readable = try {
+                        val decoded = org.stellar.sdk.xdr.TransactionResult.fromXdrBase64(rawXdr)
+                        decoded.result?.discriminant?.name ?: rawXdr
+                    } catch (_: Exception) {
+                        rawXdr
+                    }
+                    Log.e(TAG, "Send error: $readable ($rawXdr)")
+                    return@withContext Result.failure(Exception("Soroban submission error: $readable"))
                 }
                 SendTransactionResponse.SendTransactionStatus.TRY_AGAIN_LATER -> {
                     return@withContext Result.failure(Exception("Soroban RPC is busy (TRY_AGAIN_LATER). Please retry."))

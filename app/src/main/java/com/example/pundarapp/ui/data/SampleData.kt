@@ -114,7 +114,7 @@ data class Circle(
     val contributionPerMonth: Double = 0.0,
     val members: List<CircleMember> = emptyList(),
     val isActive: Boolean = true,
-    val currency: String = "XLM",
+    val currency: String = "PUNDAR",
     val escrowAddress: String = "CDXTYQK2RGIHTAXEAJPJKFLT63H2G3SDXNHGOHSXFZJQKI77UJSJP2XS",
     val escrowNetwork: String = "Stellar Testnet · Soroban",
     val payoutFrequencyValue: Int = 1,
@@ -291,7 +291,23 @@ data class Circle(
     @get:com.google.firebase.firestore.Exclude
     val currentRoundContributionDueMillis: Long
         get() {
-            if (startDateMillis <= 0L) return 0L
+            if (startDateMillis <= 0L) {
+                val rawDate = currentRoundRecipient?.payoutDate?.trim().orEmpty()
+                if (rawDate.isBlank()) return 0L
+                val zone = java.time.ZoneId.systemDefault()
+                val currentYear = java.time.LocalDate.now(zone).year
+                val parsed = listOf("MMM d, yyyy", "MMM dd, yyyy", "MMM d yyyy", "MMM d", "MMM dd")
+                    .firstNotNullOfOrNull { pattern ->
+                        runCatching {
+                            if (pattern.contains("yyyy")) {
+                                java.time.LocalDate.parse(rawDate, java.time.format.DateTimeFormatter.ofPattern(pattern, java.util.Locale.US))
+                            } else {
+                                java.time.LocalDate.parse("$rawDate $currentYear", java.time.format.DateTimeFormatter.ofPattern("$pattern yyyy", java.util.Locale.US))
+                            }
+                        }.getOrNull()
+                    } ?: return 0L
+                return parsed.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
+            }
             val count = members.size.coerceAtLeast(1)
             // If explicit firstPayoutDateMillis & endDateMillis are set cleanly, use exact interval if unit is Months/Days/Weeks
             if (firstPayoutDateMillis >= startDateMillis && currentRound <= 1) {
@@ -319,9 +335,8 @@ data class Circle(
         }
 
     /**
-     * System-level automatic enforcement: if the active round's contribution due date has passed
-     * and any member has not paid, the SYSTEM (not the admin) automatically marks them OVERDUE,
-     * deducts 50 off-chain standing points, bans them from joining other Circles, and logs the event.
+     * Marks pending active-round contributions as OVERDUE once the due date has passed,
+     * updates off-chain PUNDAR Score, and keeps the member in the Circle without banning.
      */
     fun enforceAutomaticMissedPaymentBans(nowMillis: Long = System.currentTimeMillis()): Circle {
         if (lifecycleStatus != "ACTIVE") return this
@@ -334,26 +349,26 @@ data class Circle(
         val newRecords = mutableListOf<CircleTransactionRecord>()
         val updatedMembers = members.map { m ->
             if (m.status == ContributionStatus.PENDING) {
-                val penalizedScore = (m.pundarScore + CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY).coerceAtLeast(300)
+                val updatedScore = (m.pundarScore + CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY).coerceAtLeast(300)
                 newRecords.add(
                     CircleTransactionRecord(
-                        id = "ctx_autofail_${nowMillis}_${m.userId.takeLast(4)}",
-                        type = "FAILED_PAYMENT",
-                        title = "System Auto-Ban: Missed Round $currentRound Due Date (${CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY} Pts)",
+                        id = "ctx_overdue_${nowMillis}_${m.userId.takeLast(4)}",
+                        type = "OVERDUE_CONTRIBUTION",
+                        title = "Contribution Not Received: Round $currentRound Due Date (${CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY} Pts)",
                         memberName = m.name,
                         memberPhone = m.userId,
                         roundNumber = currentRound,
                         amount = contributionPerMonth,
                         currency = currency,
-                        status = "FAILED",
-                        txHash = "AUTO-BAN-R$currentRound-${m.userId.takeLast(4)}",
+                        status = "OVERDUE",
+                        txHash = "",
                         timestamp = nowMillis
                     )
                 )
                 m.copy(
                     status = ContributionStatus.OVERDUE,
-                    isBanned = true,
-                    pundarScore = penalizedScore
+                    isBanned = false,
+                    pundarScore = updatedScore
                 )
             } else m
         }

@@ -475,13 +475,12 @@ fun HomeScreen(navController: NavController) {
                                 val hasPundarTrustline = AppState.hasPundarTrustlineState.value
                                 val pundarBal = AppState.pundarTokenBalance.doubleValue
                                 val isPundarLoaded = AppState.isPundarBalanceLoaded.value
+                                val pundarBalanceError = AppState.pundarBalanceError.value
                                 var showEnablePundarDialog by remember { mutableStateOf(false) }
                                 var pundarMpin by remember { mutableStateOf("") }
                                 var isEnablingPundar by remember { mutableStateOf(false) }
                                 var pundarError by remember { mutableStateOf<String?>(null) }
-                                var showDistributePundarDialog by remember { mutableStateOf(false) }
-                                var distributeAmount by remember { mutableStateOf("100") }
-                                var isDistributingPundar by remember { mutableStateOf(false) }
+                                var showHowToGetPundarDialog by remember { mutableStateOf(false) }
                                 val pundarScope = rememberCoroutineScope()
 
                                 if (showEnablePundarDialog) {
@@ -539,56 +538,77 @@ fun HomeScreen(navController: NavController) {
                                     )
                                 }
 
-                                if (showDistributePundarDialog) {
+                                if (showHowToGetPundarDialog) {
                                     AlertDialog(
-                                        onDismissRequest = { if (!isDistributingPundar) showDistributePundarDialog = false },
-                                        title = { Text("Request Testnet PUNDAR", fontWeight = FontWeight.Bold) },
+                                        onDismissRequest = { showHowToGetPundarDialog = false },
+                                        title = { Text("How to Get PUNDAR", fontWeight = FontWeight.Bold) },
                                         text = {
                                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Text(
-                                                    "Requests PUNDAR Testnet tokens from the authorized issuer (GCAF5B...H3L57) to your wallet.",
+                                                    "PUNDAR is a Stellar Testnet asset (no real-world monetary value) distributed manually by the authorized project issuer.",
                                                     fontSize = 12.sp
                                                 )
-                                                OutlinedTextField(
-                                                    value = distributeAmount,
-                                                    onValueChange = { distributeAmount = it.filter { c -> c.isDigit() || c == '.' } },
-                                                    label = { Text("Amount (PUNDAR)") },
-                                                    singleLine = true,
-                                                    modifier = Modifier.fillMaxWidth()
+                                                Text(
+                                                    "1. Enable the PUNDAR Testnet trustline on your wallet.\n" +
+                                                        "2. Share your public Stellar wallet address below with the authorized PUNDAR issuer or project team.\n" +
+                                                        "3. Wait for the issuer (GCAF5B...H3L57) to send PUNDAR Testnet tokens.\n" +
+                                                        "4. Tap Refresh on Home after receiving the tokens to see your updated balance.\n" +
+                                                        "5. Testnet tokens have no real-world monetary value.",
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 17.sp
                                                 )
-                                                pundarError?.let {
-                                                    Text(it, color = Color(0xFFDC2626), fontSize = 12.sp)
+                                                if (!myStellarKey.isNullOrBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = Color(0xFFF1F5F9),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Text(
+                                                            myStellarKey,
+                                                            fontSize = 11.sp,
+                                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                            color = Color(0xFF0F172A),
+                                                            modifier = Modifier.padding(10.dp)
+                                                        )
+                                                    }
                                                 }
+                                                Text(
+                                                    "Only share your public Stellar address. Never share your secret key, recovery phrase, or MPIN.",
+                                                    fontSize = 11.sp,
+                                                    color = Color(0xFF64748B)
+                                                )
                                             }
                                         },
                                         confirmButton = {
-                                            Button(
-                                                enabled = !isDistributingPundar && (distributeAmount.toDoubleOrNull() ?: 0.0) > 0.0,
-                                                onClick = {
-                                                    isDistributingPundar = true
-                                                    pundarError = null
-                                                    pundarScope.launch {
-                                                        val amt = distributeAmount.toDoubleOrNull() ?: 0.0
-                                                        val res = com.example.pundarapp.data.stellar.StellarWalletManager
-                                                            .requestPundarTestnetDistribution(myStellarKey, amt)
-                                                        isDistributingPundar = false
-                                                        if (res.isSuccess) {
-                                                            AppState.refreshWalletBalance()
-                                                            showDistributePundarDialog = false
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (!myStellarKey.isNullOrBlank()) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val cm = homeContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Stellar Public Address", myStellarKey))
                                                             android.widget.Toast.makeText(
                                                                 homeContext,
-                                                                "Received $amt PUNDAR! Tx: ${res.getOrNull()?.take(10)}...",
-                                                                android.widget.Toast.LENGTH_LONG
+                                                                "Public Stellar address copied",
+                                                                android.widget.Toast.LENGTH_SHORT
                                                             ).show()
-                                                        } else {
-                                                            pundarError = res.exceptionOrNull()?.message ?: "Distribution unavailable."
                                                         }
-                                                    }
+                                                    ) { Text("Copy Address") }
                                                 }
-                                            ) { Text(if (isDistributingPundar) "Requesting..." else "Request PUNDAR") }
+                                                Button(
+                                                    onClick = {
+                                                        AppState.refreshWalletBalance()
+                                                        showHowToGetPundarDialog = false
+                                                        android.widget.Toast.makeText(
+                                                            homeContext,
+                                                            "Refreshing PUNDAR balance from Stellar Testnet...",
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                ) { Text("Refresh") }
+                                            }
                                         },
                                         dismissButton = {
-                                            TextButton(onClick = { if (!isDistributingPundar) showDistributePundarDialog = false }) {
+                                            TextButton(onClick = { showHowToGetPundarDialog = false }) {
                                                 Text("Close")
                                             }
                                         }
@@ -610,33 +630,65 @@ fun HomeScreen(navController: NavController) {
                                             Text(
                                                 text = when {
                                                     !isPundarLoaded -> "PUNDAR Asset: Checking..."
+                                                    pundarBalanceError != null -> "PUNDAR Asset: Horizon Unavailable"
                                                     hasPundarTrustline -> "PUNDAR Asset: ${String.format(java.util.Locale.US, "%,.2f", pundarBal)} PUNDAR"
                                                     else -> "PUNDAR Asset: Trustline Required"
                                                 },
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = if (hasPundarTrustline) Color(0xFF93C5FD) else Color(0xFFFCD34D),
+                                                color = when {
+                                                    pundarBalanceError != null -> Color(0xFFFCA5A5)
+                                                    hasPundarTrustline -> Color(0xFF93C5FD)
+                                                    else -> Color(0xFFFCD34D)
+                                                },
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                             )
                                         }
                                         Surface(
                                             onClick = {
                                                 pundarError = null
-                                                if (hasPundarTrustline) showDistributePundarDialog = true
-                                                else showEnablePundarDialog = true
+                                                when {
+                                                    pundarBalanceError != null -> AppState.refreshWalletBalance()
+                                                    hasPundarTrustline -> showHowToGetPundarDialog = true
+                                                    else -> showEnablePundarDialog = true
+                                                }
                                             },
                                             shape = RoundedCornerShape(20.dp),
                                             color = Color(0xFF1E2E5C).copy(alpha = 0.9f),
                                             border = BorderStroke(1.dp, Color(0xFF60A5FA).copy(alpha = 0.45f))
                                         ) {
                                             Text(
-                                                text = if (hasPundarTrustline) "Get PUNDAR" else "Enable PUNDAR",
+                                                text = when {
+                                                    pundarBalanceError != null -> "Retry"
+                                                    hasPundarTrustline -> "How to Get PUNDAR"
+                                                    else -> "Enable PUNDAR"
+                                                },
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = Color(0xFF93C5FD),
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                             )
                                         }
+                                    }
+                                    if (pundarBalanceError != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Could not load PUNDAR balance from Stellar Testnet. Tap Retry to check again.",
+                                            fontSize = 10.sp,
+                                            color = Color(0xFFFCA5A5),
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                                        )
+                                    } else if (isPundarLoaded && hasPundarTrustline && pundarBal <= 0.0) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Your PUNDAR asset is enabled, but your wallet has not received any PUNDAR Testnet tokens yet. Please contact the authorized PUNDAR issuer or project team for Testnet distribution.",
+                                            fontSize = 10.sp,
+                                            lineHeight = 14.sp,
+                                            color = Color(0xFFCBD5E1),
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                                        )
                                     }
                                 }
                             }

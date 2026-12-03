@@ -416,8 +416,9 @@ object CircleRepository {
         val results = linkedMapOf<String, Circle>()
         for ((cid, list) in copiesByCircleId) {
             mergeCircleStates(list, userId)?.let { merged ->
-                results[cid] = merged
-                localCirclesCache[cid] = merged
+                val checked = enforceSystemAutoBansIfOverdue(merged)
+                results[cid] = checked
+                localCirclesCache[cid] = checked
             }
         }
 
@@ -747,13 +748,6 @@ object CircleRepository {
                 )
             }
 
-            if (accept) {
-                val targetMember = currentCircle.members.find { it.userId == userId || it.isYou }
-                if (targetMember?.isBanned == true) {
-                    return Result.failure(Exception("Member is banned from joining Circles due to a previous failed payment."))
-                }
-            }
-
             val newStatus = if (accept) "ACCEPTED" else "DECLINED"
             var responderName = userId
             val cleanReason = if (!accept) declineReason.trim().ifBlank { "Schedule or contribution conflict." } else ""
@@ -883,9 +877,6 @@ object CircleRepository {
             }
             if (!isCircleOrganizer(circle, organizerId)) {
                 return Result.failure(Exception("Only the Circle admin/organizer can replace a declined participant."))
-            }
-            if (replacementMember.isBanned) {
-                return Result.failure(Exception("Cannot invite ${replacementMember.name}: Banned from joining Circles due to a failed payment."))
             }
             if (circle.members.any {
                     (it.userId.isNotBlank() && it.userId == replacementMember.userId) ||
@@ -1025,9 +1016,6 @@ object CircleRepository {
             }
             if (!isCircleOrganizer(circle, organizerId)) {
                 return Result.failure(Exception("Only the Circle admin/organizer can add participants before activation."))
-            }
-            if (newMember.isBanned) {
-                return Result.failure(Exception("Cannot invite ${newMember.name}: Banned from joining Circles due to a failed payment."))
             }
             if (circle.members.any {
                     (it.userId.isNotBlank() && it.userId == newMember.userId) ||
@@ -1302,7 +1290,8 @@ object CircleRepository {
         newScheduleText: String,
         reversePayoutOrder: Boolean = false,
         newFrequencyValue: Int? = null,
-        newFrequencyUnit: String? = null
+        newFrequencyUnit: String? = null,
+        reassignedMemberUserIds: List<String>? = null
     ): Result<Circle> {
         return try {
             val circle = getCircleById(circleId, organizerId)
@@ -1317,11 +1306,18 @@ object CircleRepository {
                 return Result.failure(Exception("Contribution amount must be greater than zero."))
             }
 
-            val baseList = if (reversePayoutOrder && circle.members.size > 2) {
-                val org = circle.members.first()
-                listOf(org) + circle.members.drop(1).reversed()
-            } else {
-                circle.members
+            val baseList = when {
+                !reassignedMemberUserIds.isNullOrEmpty() -> {
+                    val byId = circle.members.associateBy { it.userId }
+                    val ordered = reassignedMemberUserIds.mapNotNull { byId[it] }
+                    val remaining = circle.members.filter { m -> ordered.none { it.userId == m.userId } }
+                    ordered + remaining
+                }
+                reversePayoutOrder && circle.members.size > 2 -> {
+                    val org = circle.members.first()
+                    listOf(org) + circle.members.drop(1).reversed()
+                }
+                else -> circle.members
             }
 
             val resolvedFreqVal = newFrequencyValue ?: when {
@@ -1574,23 +1570,23 @@ object CircleRepository {
         if (checked == circle) return circle
 
         updateCircle(checked)
-        val newlyBanned = checked.members.filterIndexed { idx, m ->
+        val newlyOverdue = checked.members.filterIndexed { idx, m ->
             m.status == ContributionStatus.OVERDUE &&
                 circle.members.getOrNull(idx)?.status == ContributionStatus.PENDING
         }
-        newlyBanned.forEach { target ->
+        newlyOverdue.forEach { target ->
             if (target.userId.isNotBlank()) {
                 AuthRepository.updateUserCircleStanding(
                     phoneOrId = target.userId,
                     scoreDelta = com.example.pundarapp.ui.data.CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY,
-                    setBanned = true,
-                    banReason = "Auto-banned by system for missing Round ${circle.currentRound} due date (${circle.currentRoundContributionDueFormatted}) in ${circle.name}"
+                    setBanned = false,
+                    banReason = ""
                 )
                 runCatching {
                     NotificationRepository.sendNotification(
                         userId = target.userId,
-                        title = "Automatic Circle Restriction",
-                        message = "You missed the Round ${circle.currentRound} contribution due date (${circle.currentRoundContributionDueFormatted}) for '${circle.name}'. The system automatically deducted 50 PUNDAR standing points and restricted Circle access.",
+                        title = "Overdue Circle Contribution",
+                        message = "Your Round ${circle.currentRound} contribution (${circle.currentRoundContributionDueFormatted}) for '${circle.name}' is overdue. Please submit your contribution so the round can proceed.",
                         kind = "CIRCLE"
                     )
                 }
@@ -1600,11 +1596,10 @@ object CircleRepository {
     }
 
     /**
-     * Marks a member as having failed their scheduled payment for the active round:
-     * - Sets member status to `OVERDUE` and `isBanned = true`
-     * - Decreases member's PUNDAR Points (`-50 pts`)
-     * - Bans the member from joining or creating other Circles until rehabilitated
-     * - Records the failed payment with date, time, amount, and `FAILED` status in `transactionHistory`
+     * Marks a member's scheduled payment as OVERDUE (Contribution Not Received) without banning:
+     * - Sets member status to `OVERDUE` (`isBanned = false`)
+     * - Updates member's PUNDAR Points (`-50 pts`)
+     * - Keeps the member in the Circle and keeps the round incomplete until paid
      */
     suspend fun markMemberFailedPayment(
         circleId: String,
@@ -1621,28 +1616,28 @@ object CircleRepository {
             }
 
             val nowTs = System.currentTimeMillis()
-            val penalizedScore = (target.pundarScore + com.example.pundarapp.ui.data.CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY).coerceAtLeast(300)
+            val updatedScore = (target.pundarScore + com.example.pundarapp.ui.data.CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY).coerceAtLeast(300)
             val updatedMembers = circle.members.map { m ->
                 if (m.userId == target.userId && m.name == target.name) {
                     m.copy(
                         status = ContributionStatus.OVERDUE,
-                        isBanned = true,
-                        pundarScore = penalizedScore
+                        isBanned = false,
+                        pundarScore = updatedScore
                     )
                 } else m
             }
 
             val record = CircleTransactionRecord(
-                id = "ctx_fail_$nowTs",
-                type = "FAILED_PAYMENT",
-                title = "Missed Round ${circle.currentRound} Due Date (${com.example.pundarapp.ui.data.CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY} PUNDAR Pts · Banned from Other Circles)",
+                id = "ctx_overdue_$nowTs",
+                type = "OVERDUE_CONTRIBUTION",
+                title = "Contribution Not Received: Round ${circle.currentRound} Due Date (${com.example.pundarapp.ui.data.CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY} PUNDAR Pts)",
                 memberName = target.name,
                 memberPhone = target.userId,
                 roundNumber = circle.currentRound,
                 amount = circle.contributionPerMonth,
                 currency = circle.currency,
-                status = "FAILED",
-                txHash = "MISSED-DUE-R${circle.currentRound}-${target.userId.takeLast(4)}",
+                status = "OVERDUE",
+                txHash = "",
                 timestamp = nowTs
             )
 
@@ -1654,8 +1649,8 @@ object CircleRepository {
             AuthRepository.updateUserCircleStanding(
                 phoneOrId = target.userId,
                 scoreDelta = com.example.pundarapp.ui.data.CircleContractRules.POINTS_FAILED_PAYMENT_PENALTY,
-                setBanned = true,
-                banReason = "Failed Round ${circle.currentRound} payment in ${circle.name}"
+                setBanned = false,
+                banReason = ""
             )
             Result.success(updatedCircle)
         } catch (e: Exception) {
@@ -1722,7 +1717,7 @@ object CircleRepository {
             }
 
             if (isAllCompleted) {
-                orderedMembers.filter { !it.isBanned && it.userId.isNotBlank() }.forEach { m ->
+                orderedMembers.filter { it.userId.isNotBlank() }.forEach { m ->
                     AuthRepository.updateUserCircleStanding(
                         phoneOrId = m.userId,
                         scoreDelta = com.example.pundarapp.ui.data.CircleContractRules.POINTS_CIRCLE_COMPLETION

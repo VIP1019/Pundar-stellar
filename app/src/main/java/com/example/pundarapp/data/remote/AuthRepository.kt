@@ -181,8 +181,8 @@ object AuthRepository {
             currentUserState.value = user
             saveSession(user)
             AppState.pundarScore.intValue = user.pundarScore
-            AppState.isCircleBanned.value = user.isCircleBanned
-            AppState.circleBanReason.value = user.circleBanReason
+            AppState.isCircleBanned.value = false
+            AppState.circleBanReason.value = ""
             AppState.syncAuthenticatedWalletSession(cleanPhone, balance)
             Log.d(TAG, "loginWithPhone: success (balance=$balance)")
 
@@ -525,29 +525,27 @@ object AuthRepository {
             val currentScore = snap.getLong("pundar_score")?.toInt()
                 ?: if (clean == getCurrentUserPhone()) AppState.pundarScore.intValue else 800
             val newScore = (currentScore + scoreDelta).coerceIn(300, 999)
-            val updates = mutableMapOf<String, Any>("pundar_score" to newScore)
-            if (setBanned != null) {
-                updates["is_circle_banned"] = setBanned
-                updates["circle_ban_reason"] = banReason ?: if (setBanned) "Failed scheduled Circle payment" else ""
-            }
+            val updates = mutableMapOf<String, Any>(
+                "pundar_score" to newScore,
+                "is_circle_banned" to false,
+                "circle_ban_reason" to ""
+            )
             if (snap.exists()) {
                 kotlinx.coroutines.withTimeout(5000) { docRef.update(updates).await() }
             }
             if (clean == getCurrentUserPhone()) {
                 AppState.pundarScore.intValue = newScore
                 prefs?.edit()?.putInt("pundar_score_$clean", newScore)?.apply()
-                if (setBanned != null) {
-                    AppState.isCircleBanned.value = setBanned
-                    AppState.circleBanReason.value = banReason.orEmpty()
-                    prefs?.edit()
-                        ?.putBoolean("circle_banned_$clean", setBanned)
-                        ?.putString("circle_ban_reason_$clean", banReason.orEmpty())
-                        ?.apply()
-                }
+                AppState.isCircleBanned.value = false
+                AppState.circleBanReason.value = ""
+                prefs?.edit()
+                    ?.putBoolean("circle_banned_$clean", false)
+                    ?.putString("circle_ban_reason_$clean", "")
+                    ?.apply()
                 currentUserState.value = currentUserState.value?.copy(
                     pundarScore = newScore,
-                    isCircleBanned = setBanned ?: currentUserState.value?.isCircleBanned ?: false,
-                    circleBanReason = banReason ?: currentUserState.value?.circleBanReason.orEmpty()
+                    isCircleBanned = false,
+                    circleBanReason = ""
                 )
             }
         } catch (e: Exception) {
@@ -555,10 +553,8 @@ object AuthRepository {
             if (clean == getCurrentUserPhone()) {
                 val nextScore = (AppState.pundarScore.intValue + scoreDelta).coerceIn(300, 999)
                 AppState.pundarScore.intValue = nextScore
-                if (setBanned != null) {
-                    AppState.isCircleBanned.value = setBanned
-                    AppState.circleBanReason.value = banReason.orEmpty()
-                }
+                AppState.isCircleBanned.value = false
+                AppState.circleBanReason.value = ""
             }
         }
     }

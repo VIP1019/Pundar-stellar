@@ -518,24 +518,13 @@ object AppState {
     suspend fun acceptInvitation(invitation: CircleInvitation): Result<Unit> {
         return try {
             val userId = AuthRepository.getCurrentUserPhone()
-            if (isCircleBanned.value || AuthRepository.currentUserState.value?.isCircleBanned == true) {
-                val reason = circleBanReason.value.ifBlank { "previous failed Circle payment" }
-                return Result.failure(
-                    Exception("Circle Access Banned: You are currently banned from joining Circles due to $reason. Rehabilitate your account on the Circle dashboard first.")
-                )
-            }
             val refreshed = CircleRepository.refreshInvitation(invitation)
-            val requiredXlm = if (refreshed.currency.equals("PHP", ignoreCase = true)) {
-                phpToXlm(refreshed.monthlyContribution)
-            } else {
-                refreshed.monthlyContribution
-            }
-            val minRequiredXlm = requiredXlm + CircleContractRules.NEW_USER_MIN_RESERVE_XLM
+            // Circle uses native Stellar Testnet XLM (no custom token trustline required).
+            val minRequiredXlm = CircleContractRules.NEW_USER_MIN_RESERVE_XLM
             if (walletBalance.value < minRequiredXlm) {
-                val reqPhp = xlmToPhp(minRequiredXlm)
                 return Result.failure(
                     Exception(
-                        "Minimum Balance Required: Joining this Circle requires at least ${String.format("%,.2f", minRequiredXlm)} XLM (≈ ₱${String.format("%,.2f", reqPhp)}) to cover 1 round contribution + Stellar reserve. Your current balance is ${String.format("%,.2f", walletBalance.value)} XLM."
+                        "XLM Network Fee Reserve Required: Keep at least ${String.format("%,.2f", minRequiredXlm)} XLM for Stellar Testnet transaction fees."
                     )
                 )
             }
@@ -1130,6 +1119,7 @@ object AppState {
     val pundarTokenBalance = mutableDoubleStateOf(0.0)
     val hasPundarTrustlineState = mutableStateOf(false)
     val isPundarBalanceLoaded = mutableStateOf(false)
+    val pundarBalanceError = mutableStateOf<String?>(null)
     val homeRefreshTrigger = mutableIntStateOf(0)
     val pundarScore = mutableIntStateOf(800)
     val isCircleBanned = mutableStateOf(false)
@@ -1209,10 +1199,14 @@ object AppState {
                             )
                         }
                         // Also refresh real on-chain PUNDAR Testnet trustline & token balance
-                        val trustline = StellarWalletManager.hasPundarTrustline(publicKey)
-                        val pundarBal = if (trustline) StellarWalletManager.getPundarBalance(publicKey) else 0.0
-                        hasPundarTrustlineState.value = trustline
-                        pundarTokenBalance.doubleValue = pundarBal
+                        val pundarStatus = StellarWalletManager.fetchPundarAssetStatus(publicKey)
+                        pundarStatus.onSuccess { (trustline, pundarBal) ->
+                            hasPundarTrustlineState.value = trustline
+                            pundarTokenBalance.doubleValue = pundarBal
+                            pundarBalanceError.value = null
+                        }.onFailure { err ->
+                            pundarBalanceError.value = err.message ?: "Unable to reach Stellar Testnet Horizon."
+                        }
                         isPundarBalanceLoaded.value = true
                         return@launch
                     }
@@ -1401,7 +1395,8 @@ object AppState {
             refreshWalletBalance()
             
             pundarScore.intValue = AuthRepository.currentUserState.value?.pundarScore ?: prefs?.getInt("pundar_score_$phone", 800) ?: 800
-            isCircleBanned.value = AuthRepository.currentUserState.value?.isCircleBanned ?: prefs?.getBoolean("circle_banned_$phone", false) ?: false
+            isCircleBanned.value = false
+        circleBanReason.value = ""
             circleBanReason.value = AuthRepository.currentUserState.value?.circleBanReason ?: prefs?.getString("circle_ban_reason_$phone", "") ?: ""
             // Restore portfolio totalValue
             val savedPortfolioValue = prefs?.getFloat("portfolio_value_$phone", -1f) ?: -1f
@@ -1546,6 +1541,7 @@ object AppState {
         pundarTokenBalance.doubleValue = 0.0
         hasPundarTrustlineState.value = false
         isPundarBalanceLoaded.value = false
+        pundarBalanceError.value = null
         pendingQrPayload.value = null
         homeRefreshTrigger.intValue = 0
     }
@@ -1560,6 +1556,7 @@ object AppState {
         if (res.isSuccess) {
             hasPundarTrustlineState.value = true
             pundarTokenBalance.doubleValue = StellarWalletManager.getPundarBalance(pk)
+            pundarBalanceError.value = null
             isPundarBalanceLoaded.value = true
             refreshWalletBalance()
         }

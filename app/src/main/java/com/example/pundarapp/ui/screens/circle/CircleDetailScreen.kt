@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -118,6 +119,34 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
         "READY_TO_ACTIVATE"
     )
 
+    // ── Authoritative on-chain Circle state (read-only Soroban simulation of get_circle_state) ──
+    var onChainState by remember(circle.id) { mutableStateOf<com.example.pundarapp.data.stellar.CircleStateData?>(null) }
+    var onChainError by remember(circle.id) { mutableStateOf<String?>(null) }
+    var isLoadingOnChain by remember(circle.id) { mutableStateOf(false) }
+    var onChainRefreshKey by remember { mutableIntStateOf(0) }
+    LaunchedEffect(circle.sorobanCircleId, circle.currentRound, contributedCount, onChainRefreshKey) {
+        if (circle.sorobanCircleId > 0L && circle.lifecycleStatus in listOf("ACTIVE", "COMPLETED")) {
+            isLoadingOnChain = true
+            val res = StellarWalletManager.getCircleState(circle.sorobanCircleId)
+            res.onSuccess {
+                onChainState = it
+                onChainError = null
+            }.onFailure {
+                onChainError = it.message ?: "Unable to read Circle state from Soroban."
+            }
+            isLoadingOnChain = false
+        }
+    }
+    val onChainContributedCount = onChainState?.contributions?.values?.count { it }
+    val onChainPoolAmount = onChainState?.pooledAmount
+    // Payout is offered only when the app record AND (if readable) the on-chain contract state agree.
+    val onChainAllContributed = onChainState?.let { st ->
+        st.contributions.isNotEmpty() && st.contributions.values.all { it }
+    }
+    val isPayoutReadyVerified = circle.isCurrentRoundPayoutEligible && (onChainAllContributed != false)
+    var cashInPhase by remember(circle.id, circle.currentRound) { mutableStateOf("NOT SUBMITTED") }
+    var payoutPhase by remember(circle.id, circle.currentRound) { mutableStateOf("NOT SUBMITTED") }
+
     // Dialog & Sub-screen states
     var showContractRulesDialog by remember { mutableStateOf(false) }
     var showMemberTermsOptInDialog by remember { mutableStateOf(false) }
@@ -160,6 +189,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
     var mpinInput by remember { mutableStateOf("") }
     var isProcessingTx by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf<String?>(null) }
+    var contributionFailedForCurrentRound by remember(circle.id, circle.currentRound) { mutableStateOf(false) }
 
     // Step 5 of 5 Released Paluwagan Invoice view state
     var activeInvoiceReceipt by remember { mutableStateOf<CircleTransactionRecord?>(null) }
@@ -167,10 +197,10 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
     // ── 12-CLAUSE SOROBAN & PARTICIPANT CONTRACT MODAL (a - l) ───────
     if (showContractRulesDialog) {
         val clauses = CircleContractRules.getClauses(
-            contributionFormatted = "${if (circle.currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} ${circle.currency} / round",
+            contributionFormatted = "${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM / round",
             scheduleText = circle.targetDate,
             payoutOrderType = circle.payoutOrderType,
-            payoutFormatted = "${if (circle.currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", scheduledPayout)} ${circle.currency}"
+            payoutFormatted = "${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM"
         )
         Dialog(
             onDismissRequest = { showContractRulesDialog = false },
@@ -313,13 +343,84 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
         }
     }
 
+    var showEnablePundarDialog by remember { mutableStateOf(false) }
+    var pundarMpinInput by remember { mutableStateOf("") }
+    var isEnablingPundar by remember { mutableStateOf(false) }
+    var pundarTrustlineError by remember { mutableStateOf<String?>(null) }
+
+    if (showEnablePundarDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isEnablingPundar) showEnablePundarDialog = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text("Enable PUNDAR Asset", fontWeight = FontWeight.Bold, color = DetailTextPrimary)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter your 4-digit MPIN to enable the Stellar Testnet PUNDAR trustline so your wallet can receive Circle payouts.",
+                        fontSize = 13.sp,
+                        color = DetailTextSecondary
+                    )
+                    OutlinedTextField(
+                        value = pundarMpinInput,
+                        onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pundarMpinInput = it },
+                        label = { Text("4-Digit MPIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        enabled = !isEnablingPundar,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    pundarTrustlineError?.let { err ->
+                        Text(err, color = Color(0xFFDC2626), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pundarMpinInput.length != 4) {
+                            pundarTrustlineError = "Enter your 4-digit MPIN."
+                            return@Button
+                        }
+                        isEnablingPundar = true
+                        pundarTrustlineError = null
+                        scope.launch {
+                            val res = AppState.enablePundarTrustline(pundarMpinInput)
+                            isEnablingPundar = false
+                            if (res.isSuccess) {
+                                showEnablePundarDialog = false
+                                pundarMpinInput = ""
+                                acceptTermsError = null
+                                Toast.makeText(context, "PUNDAR Testnet trustline enabled!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                pundarTrustlineError = res.exceptionOrNull()?.message ?: "Failed to enable PUNDAR trustline."
+                            }
+                        }
+                    },
+                    enabled = !isEnablingPundar && pundarMpinInput.length == 4,
+                    colors = ButtonDefaults.buttonColors(containerColor = DetailNavy)
+                ) {
+                    Text(if (isEnablingPundar) "Enabling..." else "Enable PUNDAR", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEnablePundarDialog = false }, enabled = !isEnablingPundar) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     // ── INVITED MEMBER MANDATORY TERMS & CONDITIONS OPT-IN DIALOG ───
     if (showMemberTermsOptInDialog) {
         val clauses = CircleContractRules.getClauses(
-            contributionFormatted = "${if (circle.currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} ${circle.currency} / round",
+            contributionFormatted = "${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM / round",
             scheduleText = circle.targetDate,
             payoutOrderType = circle.payoutOrderType,
-            payoutFormatted = "${if (circle.currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", scheduledPayout)} ${circle.currency}"
+            payoutFormatted = "${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM"
         )
         Dialog(
             onDismissRequest = { if (!isAcceptingTerms) showMemberTermsOptInDialog = false },
@@ -388,54 +489,59 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                         }
                     }
 
+                    var acceptMpinInput by remember { mutableStateOf("") }
+                    val hasTrustlineToAccept = AppState.hasPundarTrustlineState.value
+                    val hasXlmToAccept = AppState.walletBalance.value >= CircleContractRules.NEW_USER_MIN_RESERVE_XLM
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = DetailBlueLight,
-                            border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Proposed Circle Summary (v${circle.termsVersion})", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, color = DetailNavy)
-                                Text("• Organizer: ${circle.creatorName.ifBlank { "Organizer" }}", fontSize = 12.sp, color = DetailTextPrimary)
-                                Text("• Fixed Contribution: ₱${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} / round", fontSize = 12.sp, color = DetailTextPrimary)
-                                Text("• Schedule: ${circle.targetDate}", fontSize = 12.sp, color = DetailTextPrimary)
-                                Text("• Total Participants: $totalMembers Verified Members", fontSize = 12.sp, color = DetailTextPrimary)
-                                if (mySlotNumber > 0 && myExactPayoutDate.isNotBlank()) {
-                                    Text(
-                                        "• Your Scheduled Payout: Slot #$mySlotNumber on $myExactPayoutDate (₱${String.format(Locale.US, "%,.2f", scheduledPayout)})",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color(0xFF065F46)
-                                    )
-                                }
-                                Text(
-                                    "• Member Payout Schedule: ${
-                                        circle.members.mapIndexed { i, m ->
-                                            val r = m.payoutRound.takeIf { it > 0 } ?: (i + 1)
-                                            val d = circle.exactPayoutDateForSlot(r, m.payoutDate)
-                                            "#$r ${m.name} ($d)"
-                                        }.joinToString(" • ")
-                                    }",
-                                    fontSize = 11.sp,
-                                    color = DetailTextSecondary
-                                )
-                                Text("• Scheduled Payout / Round: ₱${String.format(Locale.US, "%,.2f", scheduledPayout)}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DetailBlue)
-                            }
-                        }
-
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 260.dp),
+                                .weight(1f, fill = false),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = DetailBlueLight,
+                                    border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Proposed Circle Summary (v${circle.termsVersion})", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, color = DetailNavy)
+                                        Text("• Organizer: ${circle.creatorName.ifBlank { "Organizer" }}", fontSize = 12.sp, color = DetailTextPrimary)
+                                        Text("• Fixed Contribution: ${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM / round", fontSize = 12.sp, color = DetailTextPrimary)
+                                        Text("• Schedule: ${circle.targetDate}", fontSize = 12.sp, color = DetailTextPrimary)
+                                        Text("• Total Participants: $totalMembers Verified Members", fontSize = 12.sp, color = DetailTextPrimary)
+                                        if (mySlotNumber > 0 && myExactPayoutDate.isNotBlank()) {
+                                            Text(
+                                                "• Your Scheduled Payout: Slot #$mySlotNumber on $myExactPayoutDate (${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM)",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFF065F46)
+                                            )
+                                        }
+                                        Text(
+                                            "• Member Payout Schedule: ${
+                                                circle.members.mapIndexed { i, m ->
+                                                    val r = m.payoutRound.takeIf { it > 0 } ?: (i + 1)
+                                                    val d = circle.exactPayoutDateForSlot(r, m.payoutDate)
+                                                    "#$r ${m.name} ($d)"
+                                                }.joinToString(" • ")
+                                            }",
+                                            fontSize = 11.sp,
+                                            color = DetailTextSecondary
+                                        )
+                                        Text("• Scheduled Payout / Round: ${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DetailBlue)
+                                    }
+                                }
+                            }
                             items(clauses.size) { idx ->
                                 val cl = clauses[idx]
                                 Surface(
@@ -506,6 +612,29 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             }
                         }
 
+                        if (!hasXlmToAccept) {
+                            Text(
+                                "XLM Network Fee Reserve Required: Keep at least ${String.format(Locale.US, "%,.2f", CircleContractRules.NEW_USER_MIN_RESERVE_XLM)} XLM for transaction fees.",
+                                color = Color(0xFFDC2626),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = acceptMpinInput,
+                            onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) acceptMpinInput = it },
+                            label = {
+                                Text("Enter 4-Digit MPIN to Sign Acceptance", fontSize = 12.sp)
+                            },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            enabled = !isAcceptingTerms,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+
                         acceptTermsError?.let {
                             Text(it, color = Color(0xFFDC2626), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -541,6 +670,14 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             }
                             Button(
                                 onClick = {
+                                    if (acceptMpinInput.length != 4) {
+                                        acceptTermsError = "Please enter your 4-digit MPIN."
+                                        return@Button
+                                    }
+                                    if (AppState.walletBalance.value < CircleContractRules.NEW_USER_MIN_RESERVE_XLM) {
+                                        acceptTermsError = "Keep at least ${String.format(Locale.US, "%,.2f", CircleContractRules.NEW_USER_MIN_RESERVE_XLM)} XLM for network fees before accepting."
+                                        return@Button
+                                    }
                                     isAcceptingTerms = true
                                     acceptTermsError = null
                                     scope.launch {
@@ -552,6 +689,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         )
                                         isAcceptingTerms = false
                                         if (res.isSuccess) {
+                                            acceptMpinInput = ""
                                             showMemberTermsOptInDialog = false
                                             reloadCircle()
                                             AppState.refreshCircles()
@@ -565,7 +703,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         }
                                     }
                                 },
-                                enabled = memberAgreedTo12Clauses && !isAcceptingTerms,
+                                enabled = memberAgreedTo12Clauses && !isAcceptingTerms && acceptMpinInput.length == 4 && hasXlmToAccept,
                                 modifier = Modifier
                                     .weight(0.62f)
                                     .height(48.dp),
@@ -649,8 +787,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
     if (isOrganizer && isPreActivation) {
     memberToReplace?.let { declinedMember ->
         val availableRegisteredCandidates = registeredReplacementUsers.filter { u ->
-            !u.isCircleBanned &&
-                u.phone.isNotBlank() &&
+            u.phone.isNotBlank() &&
                 circle.members.none { it.userId == u.phone || it.name.equals(u.name, ignoreCase = true) }
         }
 
@@ -784,18 +921,13 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 replacementError = "No registered PUNDAR account found for \"$q\"."
                                 return@launch
                             }
-                            if (user.isCircleBanned) {
-                                isReplacing = false
-                                replacementError = "${user.name} is banned from joining Circles due to a failed payment."
-                                return@launch
-                            }
                             val newMem = CircleMember(
                                 userId = user.phone,
                                 name = user.name,
                                 initials = user.name.take(2).uppercase(),
                                 stellarPublicKey = user.stellarPublicKey.orEmpty(),
                                 pundarScore = user.pundarScore,
-                                isBanned = user.isCircleBanned
+                                isBanned = false
                             )
                             val res = CircleRepository.replaceDeclinedMemberAndReviseTerms(
                                 circleId = circle.id,
@@ -835,8 +967,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
     // ── ADD MEMBER BEFORE ACTIVATION DIALOG (Admin-Only, Requires All Members to Re-Accept) ──
     if (showAddMemberDialog && isOrganizer && isPreActivation) {
         val availableAddCandidates = registeredReplacementUsers.filter { u ->
-            !u.isCircleBanned &&
-                u.phone.isNotBlank() &&
+            u.phone.isNotBlank() &&
                 circle.members.none { it.userId == u.phone || it.name.equals(u.name, ignoreCase = true) }
         }
 
@@ -988,11 +1119,6 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 addMemberError = "No registered PUNDAR account found for \"$q\"."
                                 return@launch
                             }
-                            if (user.isCircleBanned) {
-                                isAddingMember = false
-                                addMemberError = "${user.name} is banned from joining Circles due to a failed payment."
-                                return@launch
-                            }
                             val initials = user.name.trim().split(" ").filter { it.isNotBlank() }.let { parts ->
                                 if (parts.size >= 2) (parts.first().take(1) + parts.last().take(1)).uppercase()
                                 else user.name.take(2).uppercase()
@@ -1003,7 +1129,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 initials = initials,
                                 stellarPublicKey = user.stellarPublicKey.orEmpty(),
                                 pundarScore = user.pundarScore,
-                                isBanned = user.isCircleBanned
+                                isBanned = false
                             )
                             val res = CircleRepository.addMemberBeforeActivationAndReviseTerms(
                                 circleId = circle.id,
@@ -1040,6 +1166,11 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
     // ── REVISE PROPOSED TERMS DIALOG (Admin-Only, Pre-Activation, Resets Previous Approvals) ──
     if (showReviseTermsDialog && isOrganizer && isPreActivation) {
+        val reassignedSlotMembers = remember(circle.id, circle.termsVersion, circle.members.size) {
+            mutableStateListOf<CircleMember>().apply {
+                addAll(circle.members.sortedBy { if (it.payoutRound > 0) it.payoutRound else Int.MAX_VALUE })
+            }
+        }
         AlertDialog(
             onDismissRequest = { if (!isRevisingTerms) showReviseTermsDialog = false },
             containerColor = Color.White,
@@ -1060,7 +1191,10 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = Color(0xFFFFFBEB),
@@ -1068,7 +1202,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            "Changing the contribution amount, schedule, or payout rotation before finalization issues Terms v${circle.termsVersion + 1}. Previous member approvals do not count for the revised proposal — all members must re-accept.",
+                            "Changing the contribution amount, schedule, or payout slot assignment before finalization issues Terms v${circle.termsVersion + 1}. Previous member approvals do not count for the revised proposal — all members must re-accept.",
                             fontSize = 11.sp,
                             color = Color(0xFF92400E),
                             modifier = Modifier.padding(10.dp)
@@ -1145,14 +1279,77 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                         )
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { reverseOrderOnRevise = !reverseOrderOnRevise }
-                    ) {
-                        Checkbox(checked = reverseOrderOnRevise, onCheckedChange = { reverseOrderOnRevise = it })
-                        Text("Rotate / reorder member payout slots", fontSize = 12.sp, color = DetailTextPrimary)
+                    Text(
+                        "Reassign Payout Slots (Order):",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DetailTextPrimary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        reassignedSlotMembers.forEachIndexed { idx, slotMember ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = DetailSurfaceBg,
+                                border = BorderStroke(1.dp, DetailBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Slot #${idx + 1}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = DetailNavy,
+                                        modifier = Modifier.width(52.dp)
+                                    )
+                                    Text(
+                                        slotMember.name,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DetailTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            if (idx > 0) {
+                                                val tmp = reassignedSlotMembers[idx - 1]
+                                                reassignedSlotMembers[idx - 1] = reassignedSlotMembers[idx]
+                                                reassignedSlotMembers[idx] = tmp
+                                            }
+                                        },
+                                        enabled = idx > 0 && !isRevisingTerms,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.KeyboardArrowUp,
+                                            contentDescription = "Move up",
+                                            tint = if (idx > 0) DetailNavy else DetailTextSecondary.copy(alpha = 0.35f)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (idx < reassignedSlotMembers.lastIndex) {
+                                                val tmp = reassignedSlotMembers[idx + 1]
+                                                reassignedSlotMembers[idx + 1] = reassignedSlotMembers[idx]
+                                                reassignedSlotMembers[idx] = tmp
+                                            }
+                                        },
+                                        enabled = idx < reassignedSlotMembers.lastIndex && !isRevisingTerms,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.KeyboardArrowDown,
+                                            contentDescription = "Move down",
+                                            tint = if (idx < reassignedSlotMembers.lastIndex) DetailNavy else DetailTextSecondary.copy(alpha = 0.35f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     reviseTermsError?.let {
@@ -1176,7 +1373,8 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 organizerId = currentUserId,
                                 newContributionAmount = newAmt,
                                 newScheduleText = revisedScheduleInput,
-                                reversePayoutOrder = reverseOrderOnRevise
+                                reversePayoutOrder = false,
+                                reassignedMemberUserIds = reassignedSlotMembers.map { it.userId }
                             )
                             isRevisingTerms = false
                             if (res.isSuccess) {
@@ -1221,7 +1419,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "All $totalMembers participants have accepted Terms v${circle.termsVersion}. Activating this Circle on the Soroban smart contract permanently locks the member list, fixed contribution (₱${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)}), schedule (${circle.targetDate}), and rotating payout order until completion.",
+                        "All $totalMembers participants have accepted Terms v${circle.termsVersion}. Activating this Circle on the Soroban smart contract permanently locks the member list, fixed contribution (${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM), schedule (${circle.targetDate}), and rotating payout order until completion. Stellar Testnet asset — no real-world monetary value.",
                         fontSize = 12.sp,
                         color = DetailTextSecondary
                     )
@@ -1258,17 +1456,17 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             val encSeed = AuthRepository.getCurrentUserEncryptedSeed().orEmpty()
                             val memberAddresses = circle.members.map { it.stellarPublicKey.ifBlank { pubKey } }
                             val cycleSecs = circle.cycleDurationSeconds
-                            val contribXlm = if (circle.currency == "PHP") AppState.phpToXlm(circle.contributionPerMonth) else circle.contributionPerMonth
+                            val contribAmount = circle.contributionPerMonth
 
                             val netRes = StellarWalletManager.activateCircleOnTestnet(
                                 adminPublicKey = pubKey,
                                 adminEncryptedSeed = encSeed,
                                 adminMpin = mpinInput,
                                 members = memberAddresses,
-                                contributionAmountXlm = contribXlm,
+                                contributionAmountXlm = contribAmount,
                                 payoutOrder = memberAddresses,
                                 cycleDurationSeconds = cycleSecs,
-                                circleCurrency = circle.currency
+                                circleCurrency = "XLM"
                             )
                             if (netRes.isFailure) {
                                 isProcessingTx = false
@@ -1320,12 +1518,23 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
     // ── SUBMIT FIXED ROUND CONTRIBUTION DIALOG (Step 4 of 5) ─────────
     if (showContributeDialog) {
+        val availableXlm = AppState.walletBalance.value
+        val requiredXlm = circle.contributionPerMonth
+        val hasEnoughPundar = availableXlm + 1e-9 >= requiredXlm + 1.0
+        val myWalletAddress = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
+        val alreadyContributedOnChain = onChainState?.contributions?.get(myWalletAddress) == true
+
+        LaunchedEffect(showContributeDialog) {
+            AppState.refreshWalletBalance()
+            if (cashInPhase != "TRANSACTION CONFIRMED") cashInPhase = "AWAITING WALLET AUTHORIZATION"
+        }
+
         AlertDialog(
             onDismissRequest = { if (!isProcessingTx) showContributeDialog = false },
             containerColor = Color.White,
             shape = RoundedCornerShape(20.dp),
             title = {
-                Text("Submit Round ${circle.currentRound} Contribution", fontWeight = FontWeight.ExtraBold, color = DetailTextPrimary)
+                Text("Contribute from Main Wallet", fontWeight = FontWeight.ExtraBold, color = DetailTextPrimary)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1335,32 +1544,70 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                         border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text("Circle: ${circle.name}", fontWeight = FontWeight.Bold, color = DetailTextPrimary)
-                            Text("Active Round: Round ${circle.currentRound} of $totalMembers", fontSize = 12.sp, color = DetailTextSecondary)
-                            Spacer(Modifier.height(4.dp))
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("${circle.name} • Round ${circle.currentRound} of $totalMembers", fontWeight = FontWeight.Bold, color = DetailTextPrimary)
+                            if (myWalletAddress.isNotBlank()) {
+                                Text(
+                                    "Main Wallet: ${myWalletAddress.take(6)}...${myWalletAddress.takeLast(6)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = DetailTextSecondary
+                                )
+                            }
                             Text(
-                                "Locked Fixed Contribution: ₱${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)}",
+                                "Main Wallet Balance: ${String.format(Locale.US, "%,.2f", availableXlm)} XLM",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasEnoughPundar) Color(0xFF065F46) else Color(0xFFB45309)
+                            )
+                            Text(
+                                "Contribution: ${String.format(Locale.US, "%,.2f", requiredXlm)} XLM",
                                 fontWeight = FontWeight.ExtraBold,
                                 color = DetailNavy
                             )
-                            Text(
-                                "On-time payment awards +${CircleContractRules.POINTS_ON_TIME_CONTRIBUTION} PUNDAR Points. Partial or custom amounts are rejected by the Soroban contract.",
-                                fontSize = 11.sp,
-                                color = DetailTextSecondary
-                            )
                         }
                     }
-                    OutlinedTextField(
-                        value = mpinInput,
-                        onValueChange = { mpinInput = it.filter { ch -> ch.isDigit() }.take(4) },
-                        label = { Text("Enter 4-Digit MPIN to Sign Testnet Tx") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    )
+                    if (!hasEnoughPundar) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Insufficient XLM in Main Wallet (${String.format(Locale.US, "%,.2f", availableXlm)} XLM; need ${String.format(Locale.US, "%,.2f", requiredXlm + 1.0)} XLM incl. 1 XLM reserve).",
+                                color = Color(0xFFB45309),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { AppState.refreshWalletBalance() },
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("Refresh", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DetailBlue)
+                            }
+                        }
+                    } else {
+                        if (alreadyContributedOnChain) {
+                            Text(
+                                "Already contributed on-chain for this round.",
+                                color = Color(0xFF065F46),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        OutlinedTextField(
+                            value = mpinInput,
+                            onValueChange = { mpinInput = it.filter { ch -> ch.isDigit() }.take(4) },
+                            label = { Text("Enter 4-Digit MPIN") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
                     dialogError?.let {
                         Text(it, color = Color(0xFFDC2626), fontSize = 12.sp)
                     }
@@ -1369,28 +1616,38 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
             confirmButton = {
                 Button(
                     onClick = {
+                        if (isProcessingTx) return@Button
+                        val isMyTurn = currentRecipient?.isYou == true ||
+                            (currentUserId.isNotBlank() && currentRecipient?.userId == currentUserId)
+                        if (!isMyTurn) {
+                            dialogError = "Only the scheduled recipient (${currentRecipient?.name ?: "Slot #${circle.currentRound}"}) can cash out this round."
+                            return@Button
+                        }
                         if (mpinInput.length != 4) {
                             dialogError = "Please enter your 4-digit MPIN."
                             return@Button
                         }
                         isProcessingTx = true
                         dialogError = null
+                        cashInPhase = "TRANSACTION SUBMITTED"
                         scope.launch {
                             val pubKey = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
                             val encSeed = AuthRepository.getCurrentUserEncryptedSeed().orEmpty()
-                            val contribXlm = if (circle.currency == "PHP") AppState.phpToXlm(circle.contributionPerMonth) else circle.contributionPerMonth
+                            val contribAmount = circle.contributionPerMonth
                             val netRes = StellarWalletManager.contributeToCircleOnTestnet(
                                 memberPublicKey = pubKey,
                                 memberEncryptedSeed = encSeed,
                                 memberMpin = mpinInput,
                                 sorobanCircleId = circle.sorobanCircleId,
-                                amountXlm = contribXlm,
+                                amountXlm = contribAmount,
                                 roundNumber = circle.currentRound,
                                 escrowDestinationKey = circle.members.firstOrNull()?.stellarPublicKey?.ifBlank { pubKey } ?: pubKey,
-                                circleCurrency = circle.currency
+                                circleCurrency = "XLM"
                             )
                             if (netRes.isFailure) {
                                 isProcessingTx = false
+                                contributionFailedForCurrentRound = true
+                                cashInPhase = "TRANSACTION FAILED"
                                 dialogError = netRes.exceptionOrNull()?.message
                                     ?: "Soroban contribution failed on Stellar Testnet."
                                 return@launch
@@ -1406,6 +1663,9 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             )
                             isProcessingTx = false
                             if (repoRes.isSuccess) {
+                                contributionFailedForCurrentRound = false
+                                cashInPhase = "TRANSACTION CONFIRMED"
+                                onChainRefreshKey++
                                 showContributeDialog = false
                                 mpinInput = ""
                                 reloadCircle()
@@ -1414,12 +1674,13 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         icon = "savings",
                                         title = circle.name,
                                         subtitle = "Round ${circle.currentRound} contribution paid",
-                                        amount = "-${if (circle.currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)}${if (circle.currency == "PHP") "" else " ${circle.currency}"}",
+                                        amount = "-${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM",
                                         isPositive = false,
                                         module = "Circle",
                                         referenceId = txHash
                                     )
                                 )
+                                AppState.refreshWalletBalance()
                                 AppState.requestHomeRefresh()
                                 Toast.makeText(
                                     context,
@@ -1427,16 +1688,17 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                     Toast.LENGTH_LONG
                                 ).show()
                             } else {
+                                contributionFailedForCurrentRound = true
                                 dialogError = repoRes.exceptionOrNull()?.message
                             }
                         }
                     },
-                    enabled = !isProcessingTx,
+                    enabled = !isProcessingTx && hasEnoughPundar,
                     colors = ButtonDefaults.buttonColors(containerColor = DetailNavy),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
-                        if (isProcessingTx) "Submitting to Testnet..." else "Pay ₱${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)}",
+                        if (isProcessingTx) "Submitting to Testnet..." else "Pay ${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} XLM",
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
@@ -1450,17 +1712,20 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
     // ── TRIGGER SOROBAN CONTRACT PAYOUT DIALOG (Step 4 -> Step 5) ────
     if (showPayoutDialog) {
+        LaunchedEffect(showPayoutDialog) {
+            if (payoutPhase != "TRANSACTION CONFIRMED") payoutPhase = "AWAITING WALLET AUTHORIZATION"
+        }
         AlertDialog(
             onDismissRequest = { if (!isProcessingTx) showPayoutDialog = false },
             containerColor = Color.White,
             shape = RoundedCornerShape(20.dp),
             title = {
-                Text("Trigger Soroban Contract Payout", fontWeight = FontWeight.ExtraBold, color = DetailTextPrimary)
+                Text("Cash Out / Execute Scheduled Payout", fontWeight = FontWeight.ExtraBold, color = DetailTextPrimary)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "All $totalMembers/$totalMembers required contributions for Round ${circle.currentRound} are recorded in escrow. Any enrolled Circle member may submit the payout invocation. Neither the recipient nor the payout amount can be modified:",
+                        "All $totalMembers/$totalMembers required contributions for Round ${circle.currentRound} are confirmed in the Circle Pool. Any enrolled member may invoke the payout, but Soroban independently transfers the PUNDAR pool only to the locked recipient:",
                         fontSize = 12.sp,
                         color = DetailTextSecondary
                     )
@@ -1478,16 +1743,35 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 fontSize = 16.sp,
                                 color = Color(0xFF065F46)
                             )
+                            currentRecipient?.stellarPublicKey?.takeIf { it.isNotBlank() }?.let { recAddr ->
+                                Text(
+                                    "Receiving Wallet: ${recAddr.take(6)}...${recAddr.takeLast(6)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = DetailTextSecondary
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
                             Text("Deterministic Disbursed Amount:", fontSize = 11.sp, color = DetailTextSecondary)
                             Text(
-                                "₱${String.format(Locale.US, "%,.2f", scheduledPayout)} (₱${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} x $totalMembers members)",
+                                "${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM (${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} XLM x $totalMembers members)",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.sp,
                                 color = DetailTextPrimary
                             )
                         }
                     }
+                    Text(
+                        "Transaction Status: $payoutPhase",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when (payoutPhase) {
+                            "TRANSACTION CONFIRMED" -> Color(0xFF065F46)
+                            "TRANSACTION FAILED" -> Color(0xFFDC2626)
+                            else -> DetailTextSecondary
+                        }
+                    )
                     OutlinedTextField(
                         value = mpinInput,
                         onValueChange = { mpinInput = it.filter { ch -> ch.isDigit() }.take(4) },
@@ -1506,17 +1790,25 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
             confirmButton = {
                 Button(
                     onClick = {
+                        if (isProcessingTx) return@Button
+                        val isMyTurn = currentRecipient?.isYou == true ||
+                            (currentUserId.isNotBlank() && currentRecipient?.userId == currentUserId)
+                        if (!isMyTurn) {
+                            dialogError = "Only the scheduled recipient (${currentRecipient?.name ?: "Slot #${circle.currentRound}"}) can cash out this round."
+                            return@Button
+                        }
                         if (mpinInput.length != 4) {
                             dialogError = "Please enter your 4-digit MPIN."
                             return@Button
                         }
                         isProcessingTx = true
                         dialogError = null
+                        payoutPhase = "TRANSACTION SUBMITTED"
                         scope.launch {
                             val pubKey = AuthRepository.getCurrentUserStellarPublicKey().orEmpty()
                             val encSeed = AuthRepository.getCurrentUserEncryptedSeed().orEmpty()
                             val recipientKey = currentRecipient?.stellarPublicKey?.takeIf { it.isNotBlank() } ?: pubKey
-                            val payoutXlm = if (circle.currency == "PHP") AppState.phpToXlm(scheduledPayout) else scheduledPayout
+                            val payoutAmount = scheduledPayout
 
                             val netRes = StellarWalletManager.invokePayoutOnTestnet(
                                 callerPublicKey = pubKey,
@@ -1524,13 +1816,14 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 callerMpin = mpinInput,
                                 sorobanCircleId = circle.sorobanCircleId,
                                 scheduledRecipientKey = recipientKey,
-                                scheduledPayoutXlm = payoutXlm,
+                                scheduledPayoutXlm = payoutAmount,
                                 roundNumber = circle.currentRound,
-                                contributionXlm = if (circle.currency == "PHP") AppState.phpToXlm(circle.contributionPerMonth) else circle.contributionPerMonth,
+                                contributionXlm = circle.contributionPerMonth,
                                 memberCount = circle.members.size
                             )
                             if (netRes.isFailure) {
                                 isProcessingTx = false
+                                payoutPhase = "TRANSACTION FAILED"
                                 dialogError = netRes.exceptionOrNull()?.message
                                     ?: "Soroban payout invocation failed on Stellar Testnet."
                                 return@launch
@@ -1549,6 +1842,8 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             )
                             isProcessingTx = false
                             if (repoRes.isSuccess) {
+                                payoutPhase = "TRANSACTION CONFIRMED"
+                                onChainRefreshKey++
                                 showPayoutDialog = false
                                 mpinInput = ""
                                 reloadCircle()
@@ -1557,12 +1852,13 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         icon = "savings",
                                         title = circle.name,
                                         subtitle = "Round $paidRoundNum payout to $recName",
-                                        amount = "${if (currentRecipient?.isYou == true) "+" else ""}${if (circle.currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", scheduledPayout)}${if (circle.currency == "PHP") "" else " ${circle.currency}"}",
+                                        amount = "${if (currentRecipient?.isYou == true) "+" else ""}${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM",
                                         isPositive = currentRecipient?.isYou == true,
                                         module = "Circle",
                                         referenceId = txHash
                                     )
                                 )
+                                AppState.refreshWalletBalance()
                                 AppState.requestHomeRefresh()
                                 activeInvoiceReceipt = CircleTransactionRecord(
                                     id = "INV-PCR-2026-00$paidRoundNum",
@@ -1937,7 +2233,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
-                                            "₱${String.format(Locale.US, "%,.2f", scheduledPayout)}",
+                                            "${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM",
                                             fontSize = 18.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = Color(0xFF60A5FA)
@@ -2131,7 +2427,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "Slot #$slotNum • ₱${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} / round • Pot ₱${String.format(Locale.US, "%,.0f", scheduledPayout)}",
+                                                text = "Slot #$slotNum • ${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} XLM / round • Pot ${String.format(Locale.US, "%,.0f", scheduledPayout)} XLM",
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = DetailTextSecondary,
@@ -2365,7 +2661,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         Icon(Icons.Filled.Groups, contentDescription = null, tint = DetailNavy, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            "Continue with $remainingCount members (₱${String.format(Locale.US, "%,.0f", remainingPot)} pot)",
+                                            "Continue with $remainingCount members (${String.format(Locale.US, "%,.0f", remainingPot)} XLM pot)",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = DetailNavy,
@@ -2856,7 +3152,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                     Spacer(Modifier.width(8.dp))
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
-                                            "₱${String.format(Locale.US, "%,.2f", scheduledPayout)}",
+                                            "${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM",
                                             fontSize = 18.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = Color(0xFF34D399)
@@ -2891,7 +3187,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "TOTAL COLLECTED",
+                                    "CIRCLE POOL BALANCE",
                                     fontSize = 11.sp,
                                     color = DetailTextSecondary,
                                     fontWeight = FontWeight.ExtraBold,
@@ -2914,12 +3210,32 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 }
                             }
 
+                            val displayedPoolAmount = onChainPoolAmount ?: escrowCollectedAmount
                             Text(
-                                "₱${String.format(Locale.US, "%,.2f", escrowCollectedAmount)}",
-                                fontSize = 30.sp,
+                                "${String.format(Locale.US, "%,.2f", displayedPoolAmount)} / ${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM",
+                                fontSize = 24.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = DetailTextPrimary,
                                 maxLines = 1
+                            )
+                            LinearProgressIndicator(
+                                progress = { (contributedCount.toFloat() / totalMembers.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = DetailNavy,
+                                trackColor = DetailBorder
+                            )
+                            Text(
+                                when {
+                                    onChainState != null -> "$contributedCount of $totalMembers members contributed • Verified on Soroban Pool"
+                                    isLoadingOnChain -> "$contributedCount of $totalMembers members contributed • Syncing Soroban Pool..."
+                                    onChainError != null -> "$contributedCount of $totalMembers members contributed • Soroban sync pending"
+                                    else -> "$contributedCount of $totalMembers members contributed • Stellar Testnet asset"
+                                },
+                                fontSize = 11.sp,
+                                color = DetailTextSecondary
                             )
 
                             Surface(
@@ -2939,17 +3255,24 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                             .background(DetailBlue)
                                     )
                                     Spacer(Modifier.width(6.dp))
+                                    val remainingCount = (totalMembers - contributedCount).coerceAtLeast(0)
                                     Text(
-                                        "$contributedCount/$totalMembers Collected • ₱${String.format(Locale.US, "%,.2f", escrowCollectedAmount)} in Escrow",
+                                        "$contributedCount/$totalMembers Collected • $remainingCount Remaining • Required: ${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM",
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = DetailNavy,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+                            Text(
+                                "Round ${circle.currentRound} of $totalMembers • Fixed Contribution: ${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM / member",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DetailTextSecondary
+                            )
 
                             // Contract Dates & Shared Round Contribution Due Date Banner
                             Surface(
@@ -3032,7 +3355,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                 Spacer(Modifier.width(8.dp))
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        "₱${String.format(Locale.US, "%,.2f", scheduledPayout)}",
+                                        "${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 15.sp,
                                         color = DetailNavy,
@@ -3104,6 +3427,27 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+
+                            if (circle.lifecycleStatus == "ACTIVE" && isMember && myMemberEntry?.status != ContributionStatus.PAID) {
+                                Button(
+                                    onClick = {
+                                        mpinInput = ""
+                                        dialogError = null
+                                        showContributeDialog = true
+                                    },
+                                    enabled = !isProcessingTx,
+                                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DetailNavy)
+                                ) {
+                                    Text(
+                                        "PAY CONTRIBUTION (${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM)",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
                                     )
                                 }
                             }
@@ -3205,9 +3549,9 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                             Column(horizontalAlignment = Alignment.End) {
                                                 Text(
                                                     text = when {
-                                                        isPaid -> "₱${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} Paid"
-                                                        isOverdue -> "₱${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} Failed"
-                                                        else -> "₱${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} Unpaid"
+                                                        isPaid -> "${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} XLM Paid"
+                                                        isOverdue -> "${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} XLM Overdue"
+                                                        else -> "${String.format(Locale.US, "%,.0f", circle.contributionPerMonth)} XLM Unpaid"
                                                     },
                                                     fontWeight = FontWeight.ExtraBold,
                                                     fontSize = 13.sp,
@@ -3221,15 +3565,22 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                 )
                                                 Text(
                                                     text = when {
-                                                        isPaid -> "Tx $txShort"
-                                                        isOverdue -> "BANNED"
-                                                        else -> "Pending Tx"
+                                                        isPaid -> "CONTRIBUTION CONFIRMED · $txShort"
+                                                        isCurrentUserRow && isProcessingTx -> "TRANSACTION PENDING"
+                                                        isCurrentUserRow && contributionFailedForCurrentRound -> "CONTRIBUTION FAILED"
+                                                        isOverdue -> "OVERDUE"
+                                                        else -> "NOT YET CONTRIBUTED"
                                                     },
                                                     fontFamily = FontFamily.Monospace,
                                                     fontSize = 10.sp,
                                                     maxLines = 1,
                                                     softWrap = false,
-                                                    color = DetailTextSecondary
+                                                    color = when {
+                                                        isPaid -> Color(0xFF065F46)
+                                                        isCurrentUserRow && contributionFailedForCurrentRound -> Color(0xFFDC2626)
+                                                        isOverdue -> Color(0xFFDC2626)
+                                                        else -> DetailTextSecondary
+                                                    }
                                                 )
                                             }
                                         }
@@ -3319,7 +3670,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                             )
                                         } else if (isOverdue) {
                                             Text(
-                                                "SYSTEM AUTO-BANNED • Missed $sharedDueDate due date • Slot #$roundNum Date: $memberPayoutDate • Score: ${member.pundarScore} pts (-50)",
+                                                "OVERDUE • Contribution Not Received (Due $sharedDueDate) • Slot #$roundNum Date: $memberPayoutDate • Score: ${member.pundarScore} pts (-50)",
                                                 fontSize = 11.sp,
                                                 color = Color(0xFFDC2626),
                                                 fontWeight = FontWeight.Bold
@@ -3383,36 +3734,22 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 if (isCurrentUserRow) {
-                                                    Button(
-                                                        onClick = {
-                                                            mpinInput = ""
-                                                            dialogError = null
-                                                            showContributeDialog = true
-                                                        },
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        colors = ButtonDefaults.buttonColors(containerColor = DetailNavy),
-                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                        modifier = Modifier.height(34.dp)
-                                                    ) {
-                                                        Text(
-                                                            "Pay Fixed Contribution (+15 Pts)",
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = Color.White,
-                                                            maxLines = 1,
-                                                            softWrap = false
-                                                        )
-                                                    }
+                                                    Text(
+                                                        "Tap Pay Contribution above to pay from Main Wallet (Due $sharedDueDate)",
+                                                        fontSize = 11.sp,
+                                                        color = DetailNavy,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
                                                 } else if (isOverdue) {
                                                     Text(
-                                                        "Auto-banned by system after due date",
+                                                        "Contribution not received — payout blocked until all $totalMembers members pay",
                                                         fontSize = 11.sp,
                                                         color = Color(0xFFDC2626),
                                                         fontWeight = FontWeight.SemiBold
                                                     )
                                                 } else {
                                                     Text(
-                                                        "Awaiting member's own payment (System auto-bans if unpaid after $sharedDueDate)",
+                                                        "Awaiting member's own payment (Due $sharedDueDate)",
                                                         fontSize = 11.sp,
                                                         color = DetailTextSecondary,
                                                         fontWeight = FontWeight.Medium
@@ -3429,7 +3766,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
                 // ── ESCROW COMPLETE & READY FOR INVOCATION CARD (Matches Screenshot 4) ──
                 item {
-                    val isPayoutReady = circle.isCurrentRoundPayoutEligible
+                    val isPayoutReady = isPayoutReadyVerified
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),
@@ -3440,6 +3777,28 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            if (isPayoutReady && currentRecipient?.isYou == true) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFECFDF5),
+                                    border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            "YOUR PAYOUT IS READY",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.sp,
+                                            color = Color(0xFF065F46)
+                                        )
+                                        Text(
+                                            "Circle: ${circle.name} • Round ${circle.currentRound} • ${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM → ${currentRecipient.stellarPublicKey.take(6)}...${currentRecipient.stellarPublicKey.takeLast(6)}",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF065F46)
+                                        )
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3465,7 +3824,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Text(
-                                        "Escrow Complete & Ready\nfor Invocation",
+                                        if (isPayoutReady) "ALL CONTRIBUTIONS COMPLETED\nPAYOUT READY" else "Circle Pool & Scheduled Payout",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 15.sp,
                                         color = DetailTextPrimary
@@ -3489,7 +3848,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         )
                                         Spacer(Modifier.width(3.dp))
                                         Text(
-                                            if (isPayoutReady) "Ready" else "$contributedCount/$totalMembers Paid",
+                                            if (isPayoutReady) "PAYOUT ELIGIBLE" else "$contributedCount/$totalMembers Paid",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isPayoutReady) DetailNavy else DetailTextSecondary
@@ -3500,9 +3859,9 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
 
                             Text(
                                 if (isPayoutReady)
-                                    "All round conditions met (₱${String.format(Locale.US, "%,.2f", scheduledPayout)} collected from $totalMembers/$totalMembers members). Any enrolled member can now trigger the Soroban contract payout. The contract independently verifies recipient ${currentRecipient?.name ?: "assigned payee"} and executes the zero-custody transfer."
+                                    "All round conditions met (${String.format(Locale.US, "%,.2f", scheduledPayout)} XLM collected from $totalMembers/$totalMembers members). Any enrolled member can now trigger the Soroban contract payout. The contract independently verifies recipient ${currentRecipient?.name ?: "assigned payee"} and executes the zero-custody transfer."
                                 else
-                                    "Scheduled payout is locked by the Soroban smart contract until all $totalMembers/$totalMembers participating members submit their fixed ₱${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} contribution on or before the due date.",
+                                    "Scheduled payout is locked by the Soroban smart contract until all $totalMembers/$totalMembers participating members submit their fixed ${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM contribution on or before the due date.",
                                 fontSize = 12.sp,
                                 color = DetailTextSecondary
                             )
@@ -3637,8 +3996,8 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                                 Text("Round ${circle.currentRound} • Not yet paid", fontSize = 11.sp, color = DetailTextSecondary)
                                             }
                                             Column(horizontalAlignment = Alignment.End) {
-                                                Text("₱${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)}", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = DetailNavy)
-                                                Text(if (m.status == ContributionStatus.OVERDUE) "FAILED" else "PENDING", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (m.status == ContributionStatus.OVERDUE) Color(0xFFDC2626) else Color(0xFFB45309))
+                                                Text("${String.format(Locale.US, "%,.2f", circle.contributionPerMonth)} XLM", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = DetailNavy)
+                                                Text(if (m.status == ContributionStatus.OVERDUE) "OVERDUE" else "PENDING", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (m.status == ContributionStatus.OVERDUE) Color(0xFFDC2626) else Color(0xFFB45309))
                                             }
                                         }
                                     }
@@ -3721,7 +4080,7 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
                                             Text(
-                                                "₱${String.format(Locale.US, "%,.2f", tx.amount)}",
+                                                "${String.format(Locale.US, "%,.2f", tx.amount)} XLM",
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontSize = 12.sp,
                                                 color = DetailNavy
@@ -3746,13 +4105,17 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                 // ── BOTTOM ACTION BUTTONS (Matches Screenshot 4) ────────────
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val isMyTurnToCashOut = isMember && (
+                            currentRecipient?.isYou == true ||
+                                (currentUserId.isNotBlank() && currentRecipient?.userId == currentUserId)
+                        )
                         Button(
                             onClick = {
                                 mpinInput = ""
                                 dialogError = null
                                 showPayoutDialog = true
                             },
-                            enabled = isMember && circle.isCurrentRoundPayoutEligible,
+                            enabled = isMyTurnToCashOut && isPayoutReadyVerified,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(54.dp),
@@ -3765,10 +4128,16 @@ fun CircleDetailScreen(circleId: String, navController: NavController) {
                             Icon(Icons.Filled.Bolt, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "Trigger Soroban Contract Payout",
-                                fontSize = 15.sp,
+                                when {
+                                    isPayoutReadyVerified && !isMyTurnToCashOut ->
+                                        "Scheduled for ${currentRecipient?.name ?: "Slot #${circle.currentRound}"}"
+                                    else -> "CASH OUT / EXECUTE SCHEDULED PAYOUT"
+                                },
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -3927,7 +4296,7 @@ private fun Step5ReleasedPaluwaganInvoice(
                                     )
                                     Spacer(Modifier.width(5.dp))
                                     Text(
-                                        "Paluwagan Payout Disbursed",
+                                        "PAYOUT SUCCESSFUL",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(0xFF34D399)
@@ -3959,15 +4328,20 @@ private fun Step5ReleasedPaluwaganInvoice(
                         Spacer(Modifier.height(4.dp))
 
                         Text(
-                            "Total Disbursed (PHPX Asset)",
+                            "Total Disbursed (Stellar Testnet XLM)",
                             fontSize = 11.sp,
                             color = Color(0xFF94A3B8)
                         )
                         Text(
-                            "₱ ${String.format(Locale.US, "%,.2f", invoice.amount)}",
-                            fontSize = 32.sp,
+                            "${String.format(Locale.US, "%,.2f", invoice.amount)} XLM",
+                            fontSize = 30.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
+                        )
+                        Text(
+                            "Stellar Testnet asset — no real-world monetary value.",
+                            fontSize = 11.sp,
+                            color = Color(0xFF94A3B8)
                         )
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4019,9 +4393,9 @@ private fun Step5ReleasedPaluwaganInvoice(
                         HorizontalDivider(color = DetailBorder)
                         InvoiceRow("Paluwagan Circle", circle.name)
                         InvoiceRow("Cycle Round", "Round ${invoice.roundNumber} of $totalMembers (${circle.targetDate})")
-                        InvoiceRow("Disbursed Asset", "PHPX (Stellar Anchored)")
+                        InvoiceRow("Disbursed Asset", "XLM (Testnet SAC)")
                         InvoiceRow("Execution Mode", "Soroban Autonomous Contract Trigger (Zero-custody payout)")
-                        InvoiceRow("Status", "Succeeded & Immutable", highlightGreen = true)
+                        InvoiceRow("Status", "CONFIRMED", highlightGreen = true)
                     }
                 }
             }
@@ -4078,6 +4452,22 @@ private fun Step5ReleasedPaluwaganInvoice(
                             }
                         }
 
+                        if (invoice.txHash.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val url = "https://stellar.expert/explorer/testnet/tx/${invoice.txHash}"
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                },
+                                modifier = Modifier.fillMaxWidth().height(40.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, DetailBlue)
+                            ) {
+                                Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = DetailBlue, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("View on Stellar Testnet Explorer", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DetailBlue)
+                            }
+                        }
+
                         InvoiceRow("Ledger Sequence", "#4892140", mono = true)
                         InvoiceRow("Confirmation", "Stellar Testnet Finality in 3.4s", highlightGreen = true)
                     }
@@ -4113,7 +4503,7 @@ private fun Step5ReleasedPaluwaganInvoice(
                                 Circle: ${circle.name}
                                 Round: Round ${invoice.roundNumber} of $totalMembers
                                 Recipient: ${invoice.memberName} (Slot #${invoice.roundNumber})
-                                Total Disbursed: ₱${String.format(Locale.US, "%,.2f", invoice.amount)}
+                                Total Disbursed: ${String.format(Locale.US, "%,.2f", invoice.amount)} XLM (Stellar Testnet asset — no real-world monetary value)
                                 Soroban Contract: $contractShort
                                 Stellar Testnet Tx: ${invoice.txHash}
                                 Status: Succeeded & Immutable

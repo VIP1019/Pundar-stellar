@@ -229,7 +229,7 @@ fun CircleScreen(navController: NavController) {
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    "TOTAL ROUND POOL VOLUME",
+                                    "YOUR MAIN WALLET (XLM)",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFE2E8F0)
@@ -237,15 +237,22 @@ fun CircleScreen(navController: NavController) {
                             }
                         }
                         Spacer(Modifier.height(8.dp))
+                        val xlmWalletBal = AppState.walletBalance.value
                         Text(
-                            text = "≈ ${AppState.formatFiat(totalSaved)}",
+                            text = "${String.format(java.util.Locale.US, "%,.2f", xlmWalletBal)} XLM",
                             fontSize = 30.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
                         )
+                        Text(
+                            text = "≈ ${AppState.formatFiat(xlmWalletBal)}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF93C5FD)
+                        )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "$activeCount Active  ·  $pendingCount Pending Consent  ·  Soroban Enforced",
+                            text = "$activeCount Active  ·  $pendingCount Pending Consent  ·  Stellar Testnet (no real-world value)",
                             fontSize = 10.sp,
                             color = Color(0xFFCBD5E1),
                             textAlign = TextAlign.Center
@@ -307,16 +314,13 @@ fun CircleScreen(navController: NavController) {
                 }
             }
 
-            // ── PUNDAR POINTS, MINIMUM BALANCE & BAN STANDING CARD ──
+            // ── PUNDAR POINTS & MINIMUM BALANCE STANDING CARD ──
             item {
                 Box(Modifier.padding(horizontal = 20.dp)) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = if (isBanned) Color(0xFFFEF2F2) else PundarTheme.colors.surfacePrimary,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isBanned) Color(0xFFFECACA) else PundarTheme.colors.borderPrimary
-                        ),
+                        color = PundarTheme.colors.surfacePrimary,
+                        border = BorderStroke(1.dp, PundarTheme.colors.borderPrimary),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -333,18 +337,17 @@ fun CircleScreen(navController: NavController) {
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
-                                        imageVector = if (isBanned) Icons.Filled.GppBad else Icons.Filled.VerifiedUser,
+                                        imageVector = Icons.Filled.VerifiedUser,
                                         contentDescription = null,
-                                        tint = if (isBanned) Color(0xFFDC2626) else Color(0xFF059669),
+                                        tint = Color(0xFF059669),
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = if (isBanned) "Circle Access Restricted (Banned)"
-                                        else "Circle Eligibility & PUNDAR Standing",
+                                        text = "Circle Eligibility & PUNDAR Standing",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 13.sp,
-                                        color = if (isBanned) Color(0xFF991B1B) else PundarTheme.colors.textPrimary,
+                                        color = PundarTheme.colors.textPrimary,
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
@@ -352,13 +355,13 @@ fun CircleScreen(navController: NavController) {
                                 Spacer(Modifier.width(8.dp))
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (isBanned) Color(0xFFFEE2E2) else Color(0xFFFEF3C7)
+                                    color = Color(0xFFFEF3C7)
                                 ) {
                                     Text(
                                         text = "$userScore Pts",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 11.sp,
-                                        color = if (isBanned) Color(0xFF991B1B) else Color(0xFFB45309),
+                                        color = Color(0xFFB45309),
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -367,47 +370,10 @@ fun CircleScreen(navController: NavController) {
                             }
 
                             Text(
-                                text = if (isBanned) {
-                                    "Your off-chain participation standing is restricted due to: ${banReason.ifBlank { "Missed scheduled Circle payment" }}. PUNDAR Points are informational reliability indicators only (not cash, XLM, or collateral; no funds are slashed)."
-                                } else {
-                                    "Off-chain reliability standing (informational only; not cash, XLM, or financial collateral): On-time contribution: +15 pts • Full Circle completion: +25 pts • Missed payment: -50 pts."
-                                },
+                                text = "Off-chain reliability standing (informational only; does not restrict Circle access, alter payout order, or slash funds): On-time contribution: +15 pts • Full Circle completion: +25 pts • Overdue payment: -50 pts.",
                                 fontSize = 11.sp,
                                 color = PundarTheme.colors.textSecondary
                             )
-
-                            if (isBanned) {
-                                Button(
-                                    onClick = {
-                                        scope.launch {
-                                            val res = AppState.rehabilitateCircleBan()
-                                            if (res.isSuccess) {
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    "Circle participation ban lifted! (+25 PUNDAR Points restored)",
-                                                    android.widget.Toast.LENGTH_LONG
-                                                ).show()
-                                            } else {
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    res.exceptionOrNull()?.message ?: "Criteria not met",
-                                                    android.widget.Toast.LENGTH_LONG
-                                                ).show()
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().height(40.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0B1B3D))
-                                ) {
-                                    Text(
-                                        "Verify Rehabilitation Criteria & Restore Circle Access",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -817,6 +783,16 @@ private fun CircleCard(circle: Circle, index: Int, onClick: () -> Unit) {
                         maxLines   = 1,
                         softWrap   = false
                     )
+                    if (circle.currency.equals("XLM", ignoreCase = true)) {
+                        Text(
+                            "≈ ${AppState.formatFiat(circle.scheduledPayoutAmount)}",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize   = 11.sp,
+                            color      = PundarTheme.colors.textSecondary,
+                            maxLines   = 1,
+                            softWrap   = false
+                        )
+                    }
                     Text(
                         "Scheduled Payout / Round",
                         fontWeight = FontWeight.Medium,
@@ -839,8 +815,11 @@ private fun CircleCard(circle: Circle, index: Int, onClick: () -> Unit) {
                 overflow   = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(4.dp))
+            val contribPeso = if (circle.currency.equals("XLM", ignoreCase = true)) {
+                " (≈ ${AppState.formatFiat(circle.contributionPerMonth)})"
+            } else ""
             Text(
-                "Fixed Contribution: ${String.format("%,.0f", circle.contributionPerMonth)} ${circle.currency} · Schedule: ${circle.targetDate}",
+                "Fixed Contribution: ${String.format("%,.0f", circle.contributionPerMonth)} ${circle.currency}$contribPeso · Schedule: ${circle.targetDate}",
                 style = MaterialTheme.typography.bodySmall,
                 color = PundarTheme.colors.textSecondary
             )
@@ -955,14 +934,25 @@ private fun CircleCard(circle: Circle, index: Int, onClick: () -> Unit) {
                             }
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            "${String.format("%,.0f", circle.scheduledPayoutAmount)} ${circle.currency}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFF60A5FA),
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "${String.format("%,.0f", circle.scheduledPayoutAmount)} ${circle.currency}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF60A5FA),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (circle.currency.equals("XLM", ignoreCase = true)) {
+                                Text(
+                                    "≈ ${AppState.formatFiat(circle.scheduledPayoutAmount)}",
+                                    fontSize = 10.sp,
+                                    color = Color(0xFF93C5FD),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))

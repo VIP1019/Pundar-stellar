@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -19,6 +20,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +63,85 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
     var agreedToAll12Clauses by remember { mutableStateOf(false) }
     var isProcessing by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var showEnablePundarDialog by remember { mutableStateOf(false) }
+    var pundarMpinInput by remember { mutableStateOf("") }
+    var isEnablingPundar by remember { mutableStateOf(false) }
+    var pundarTrustlineError by remember { mutableStateOf<String?>(null) }
+
+    if (showEnablePundarDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isEnablingPundar) showEnablePundarDialog = false },
+            title = {
+                Text(
+                    "Enable PUNDAR Asset",
+                    fontWeight = FontWeight.Bold,
+                    color = PundarTheme.colors.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter your 4-digit MPIN to sign the Stellar Testnet PUNDAR trustline transaction.",
+                        fontSize = 13.sp,
+                        color = PundarTheme.colors.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = pundarMpinInput,
+                        onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pundarMpinInput = it },
+                        label = { Text("4-Digit MPIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        enabled = !isEnablingPundar,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    pundarTrustlineError?.let { err ->
+                        Text(
+                            err,
+                            color = Color(0xFFDC2626),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pundarMpinInput.length != 4) {
+                            pundarTrustlineError = "Enter your 4-digit MPIN."
+                            return@Button
+                        }
+                        isEnablingPundar = true
+                        pundarTrustlineError = null
+                        scope.launch {
+                            val res = AppState.enablePundarTrustline(pundarMpinInput)
+                            isEnablingPundar = false
+                            if (res.isSuccess) {
+                                showEnablePundarDialog = false
+                                pundarMpinInput = ""
+                                Toast.makeText(context, "PUNDAR Testnet trustline enabled!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                pundarTrustlineError = res.exceptionOrNull()?.message ?: "Failed to enable PUNDAR trustline."
+                            }
+                        }
+                    },
+                    enabled = !isEnablingPundar && pundarMpinInput.length == 4,
+                    colors = ButtonDefaults.buttonColors(containerColor = PundarTheme.colors.brandPrimary)
+                ) {
+                    Text(if (isEnablingPundar) "Enabling..." else "Enable PUNDAR", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showEnablePundarDialog = false },
+                    enabled = !isEnablingPundar
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     val termsVersion = fullCircle?.termsVersion ?: invite.termsVersion
     val currency = fullCircle?.currency ?: invite.currency
@@ -78,21 +160,18 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
         fullCircle!!.exactPayoutDateForSlot(myInviteSlot, myInviteMember?.payoutDate.orEmpty())
     } else ""
 
-    val requiredXlm = if (currency.equals("PHP", ignoreCase = true)) {
-        AppState.phpToXlm(fixedContribution)
-    } else {
-        fixedContribution
-    }
-    val minRequiredXlm = requiredXlm + CircleContractRules.NEW_USER_MIN_RESERVE_XLM
+    val xlmBal = AppState.walletBalance.value
+    val hasXlmFeeReserve = xlmBal >= CircleContractRules.NEW_USER_MIN_RESERVE_XLM
     val isBanned = AppState.isCircleBanned.value
-    val hasMinBalance = AppState.walletBalance.value >= minRequiredXlm
+    // Native Stellar Testnet XLM (no custom token trustline required)
+    val hasMinBalance = hasXlmFeeReserve
 
     val contractClauses = remember(fixedContribution, currency, scheduleText, scheduledPayoutAmount) {
         CircleContractRules.getClauses(
-            contributionFormatted = "${if (currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", fixedContribution)} $currency / round",
+            contributionFormatted = "${String.format(Locale.US, "%,.2f", fixedContribution)} XLM / round",
             scheduleText = scheduleText,
             payoutOrderType = fullCircle?.payoutOrderType ?: "Predetermined Fixed Rotation",
-            payoutFormatted = "${if (currency == "PHP") "₱" else ""}${String.format(Locale.US, "%,.2f", scheduledPayoutAmount)} $currency"
+            payoutFormatted = "${String.format(Locale.US, "%,.2f", scheduledPayoutAmount)} XLM"
         )
     }
 
@@ -397,7 +476,7 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
                     }
                     Button(
                         onClick = { if (!isProcessing) showAcceptConfirmDialog = true },
-                        enabled = agreedToAll12Clauses && !isProcessing && !isBanned && hasMinBalance,
+                        enabled = agreedToAll12Clauses && !isProcessing && hasMinBalance,
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0B2447))
@@ -463,26 +542,26 @@ fun CircleInviteScreen(inviteId: String, navController: NavController) {
             item {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (isBanned || !hasMinBalance) Color(0xFFFEF2F2) else Color(0xFFECFDF5),
+                    color = if (!hasMinBalance) Color(0xFFFEF2F2) else Color(0xFFECFDF5),
                     border = BorderStroke(
                         1.dp,
-                        if (isBanned || !hasMinBalance) Color(0xFFFECACA) else Color(0xFFA7F3D0)
+                        if (!hasMinBalance) Color(0xFFFECACA) else Color(0xFFA7F3D0)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = when {
-                                isBanned -> "Circle Participation Banned: You cannot join Circles due to a previous failed payment."
-                                !hasMinBalance -> "Strict Minimum Balance Required: Need ${String.format(Locale.US, "%,.2f", minRequiredXlm)} XLM to join."
-                                else -> "Eligibility Verified • PUNDAR Score: ${AppState.pundarScore.intValue} pts • Min Balance Met"
+                                !hasXlmFeeReserve -> "XLM Fee Reserve Required: Keep ${String.format(Locale.US, "%,.2f", CircleContractRules.NEW_USER_MIN_RESERVE_XLM)} XLM for network fees."
+                                xlmBal < fixedContribution -> "Eligible to Accept • You will need ${String.format(Locale.US, "%,.2f", fixedContribution)} XLM in your Main Wallet when paying contributions."
+                                else -> "Eligibility Verified • PUNDAR Score: ${AppState.pundarScore.intValue} pts • XLM Balance Met"
                             },
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
-                            color = if (isBanned || !hasMinBalance) Color(0xFF991B1B) else Color(0xFF065F46)
+                            color = if (!hasMinBalance) Color(0xFF991B1B) else Color(0xFF065F46)
                         )
                         Text(
-                            "Your Balance: ${String.format(Locale.US, "%,.2f", AppState.walletBalance.value)} XLM • Required Minimum: ${String.format(Locale.US, "%,.2f", minRequiredXlm)} XLM",
+                            "Your Main Wallet: ${String.format(Locale.US, "%,.2f", xlmBal)} XLM • Required: ${String.format(Locale.US, "%,.2f", fixedContribution)} XLM • Stellar Testnet asset — no real-world monetary value.",
                             fontSize = 11.sp,
                             color = PundarTheme.colors.textSecondary
                         )

@@ -347,20 +347,26 @@ class CircleLifecycleTest {
         // Alice pays before due date
         circle = circle.applyMemberContribution("09170000001", 50.0, "TX_PAID_ALICE").getOrThrow()
 
-        // Before due date: system auto-ban does NOT trigger
+        // Before due date: overdue status does NOT trigger
         val beforeDue = circle.enforceAutomaticMissedPaymentBans(nowMillis = round1Due - 1000L)
         assertEquals(ContributionStatus.PENDING, beforeDue.members[1].status)
         assertFalse(beforeDue.members[1].isBanned)
 
-        // After due date: system automatically bans unpaid members (Bob & Charlie), leaves Alice untouched
+        // After due date: unpaid members (Bob & Charlie) are marked OVERDUE and PUNDAR Score updates,
+        // WITHOUT banning, WITHOUT changing membership/payout order, and payout remains blocked
         val afterDue = circle.enforceAutomaticMissedPaymentBans(nowMillis = round1Due + 1000L)
         assertEquals(ContributionStatus.PAID, afterDue.members[0].status)
         assertFalse(afterDue.members[0].isBanned)
         assertEquals(ContributionStatus.OVERDUE, afterDue.members[1].status)
-        assertTrue(afterDue.members[1].isBanned)
+        assertFalse(afterDue.members[1].isBanned)
         assertEquals(750, afterDue.members[1].pundarScore)
         assertEquals(ContributionStatus.OVERDUE, afterDue.members[2].status)
-        assertTrue(afterDue.members[2].isBanned)
+        assertFalse(afterDue.members[2].isBanned)
+        assertEquals(3, afterDue.members.size)
+        assertEquals(listOf("09170000001", "09170000002", "09170000003"), afterDue.members.map { it.userId })
+        assertEquals(150.0, afterDue.scheduledPayoutAmount, 0.001)
+        assertFalse(afterDue.isCurrentRoundPayoutEligible)
+        assertTrue(afterDue.applyRoundPayout("09170000001", "Alice (Organizer)", "TX_BLOCKED").isFailure)
     }
 
     @Test
