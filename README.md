@@ -217,6 +217,7 @@ This project is licensed under the **MIT License** — see the [LICENSE](LICENSE
 ## 13. Documentation
 
 - **System Architecture:** [docs/architecture/SYSTEM_ARCHITECTURE.md](docs/architecture/SYSTEM_ARCHITECTURE.md)
-- **Development Setup Guide:** [docs/setup/DEVELOPMENT_SETUP_GUIDE.md](docs/setup/DEVELOPMENT_SETUP_GUIDE.md)
+- **Initial Development Setup Guide:** [docs/setup/INITIAL_DEVELOPMENT_SETUP_GUIDE.md](docs/setup/INITIAL_DEVELOPMENT_SETUP_GUIDE.md)
+- **Final Development Setup Guide:** [docs/setup/FINAL_DEVELOPMENT_SETUP_GUIDE.md](docs/setup/FINAL_DEVELOPMENT_SETUP_GUIDE.md)
 - **Reproducible Build Guide:** [docs/build/REPRODUCIBLE_BUILD_GUIDE.md](docs/build/REPRODUCIBLE_BUILD_GUIDE.md)
 - **Final Demo Script & Guide:** [docs/demo/FINAL_DEMO_GUIDE.md](docs/demo/FINAL_DEMO_GUIDE.md)
