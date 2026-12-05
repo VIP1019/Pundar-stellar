@@ -1,7 +1,7 @@
 # PUNDAR — Progressive Unified Network for Digital Asset Resilience
 
 > **30-Day Stellar Testnet MVP — Stellar Philippines Instawards Sprint**
-> **Sprint Branch:** Week 3 — **Circle Payout Controls & Pay/Circle Integration (Deliverables 2 & 3)**
+> **Sprint Branch:** Week 4 — **Platform Integration, Multi-Wallet Testing & Final Documentation (Deliverable 3)**
 > **Builder / Team:** UCAN INNOVATOR (Prince Jheck Tugade Juan, Yasmine Abarca, Quintin Buena, Mark James De Rosa, Marc Lester Acunin)
 > **Ambassador Chapter:** Stellar Philippines (Chapter Lead: Armielyn Obinguar)
 
@@ -18,20 +18,20 @@
 
 ---
 
-## 2. Week 3 Sprint Focus: Circle Payout Controls & Integration (Deliverables 2 & 3)
+## 2. Week 4 Sprint Focus: Full Integration, Validation & Evidence (Deliverable 3)
 
-Building on Week 1 (**PUNDAR Pay**) and Week 2 (**PUNDAR Circle Core**), this branch (`week3-sprint-pundarcircle`) delivers **Week 3** of the 30-day SOW execution plan:
+Building on Week 1 (**PUNDAR Pay**), Week 2 (**PUNDAR Circle Core**), and Week 3 (**Circle Payout Controls**), this final branch (`week4-sprint-pundar-integration`) delivers **Week 4** of the 30-day SOW execution plan:
 
-- **Scheduled Recipient Enforcement:** Payouts are sent only to the member assigned to the current round in the locked payout order (`Slot #1 → Slot #2 → ...`).
-- **Deterministic Payout Calculation:** The Soroban contract derives the exact payout amount (`fixed_contribution × locked_member_count`) and rejects any modified or partial amount.
-- **Incomplete Contribution Blocking:** Payouts remain locked until 100% of enrolled members have submitted their fixed contribution for the active round.
-- **Payout-Only-Once & Duplicate Protection:** Each round can only be paid out once (`paid_rounds`), and members cannot submit duplicate contributions in the same round.
-- **Pay & Circle Integration:** Connects PUNDAR Pay and PUNDAR Circle under one unified non-custodial wallet, MPIN authorization flow, and Stellar Testnet transaction history.
+- **Unified Pay & Circle MVP:** PUNDAR Pay and PUNDAR Circle work together in one app using one non-custodial Stellar Testnet Main Wallet and 4-digit MPIN signing flow.
+- **End-to-End Multi-Wallet Testing:** Validated full flows across multiple Testnet wallets — creating Circles, accepting/declining/revising terms, locking terms on Soroban, paying fixed contributions, and executing scheduled payouts.
+- **UI & Flow Stabilization:** Simplified Circle creation and contribution flows directly from the Main Wallet, ensured only the scheduled recipient can trigger Cash Out for their round, and added clear Testnet status & Explorer links.
+- **Final Documentation & Licensing:** Aligned `README.md`, `LICENSE`, setup/build guides, architecture notes, and final demo documentation with the SOW.
 
-### Key Modules Updated in Week 3
-- **Soroban Payout & Guard Controls:** `circle_contract/src/lib.rs` (`request_payout`, `execute_payout`, `check_and_payout`), `circle_contract/src/test.rs`
-- **Circle UI & Receipts:** `CircleDetailScreen.kt`, `CircleRepository.kt`, `StellarWalletManager.kt`
-- **Documentation:** `docs/ARCHITECTURE.md`, `docs/setup/INITIAL_DEVELOPMENT_SETUP_GUIDE.md`
+### Key Documentation in Week 4
+- **System Architecture:** [docs/architecture/SYSTEM_ARCHITECTURE.md](docs/architecture/SYSTEM_ARCHITECTURE.md)
+- **Setup Guide:** [docs/setup/FINAL_DEVELOPMENT_SETUP_GUIDE.md](docs/setup/FINAL_DEVELOPMENT_SETUP_GUIDE.md)
+- **Reproducible Build Guide:** [docs/build/REPRODUCIBLE_BUILD_GUIDE.md](docs/build/REPRODUCIBLE_BUILD_GUIDE.md)
+- **Final Demo Guide:** [docs/demo/FINAL_DEMO_GUIDE.md](docs/demo/FINAL_DEMO_GUIDE.md)
 
 ---
 
@@ -41,8 +41,8 @@ Building on Week 1 (**PUNDAR Pay**) and Week 2 (**PUNDAR Circle Core**), this br
 |---|---|---|
 | **Week 1** | **PUNDAR Pay** (Deliverable 1) | Shared-expense splitting, 4-digit MPIN wallet authorization, and verifiable Stellar Testnet payment settlements. |
 | **Week 2** | **PUNDAR Circle Core** (Deliverable 2) | Circle proposal creation, explicit member opt-in, decline/revision handling, and locking Circle rules on Soroban. |
-| **Week 3 (This Branch)** | **Circle Payout Controls & Integration** (Deliverables 2 & 3) | Fixed round contributions, scheduled recipient validation, payout-only-once checks, and Pay + Circle integration. |
-| **Week 4** | **Full Integration, Multi-Wallet Testing & Docs** (Deliverable 3) | End-to-end multi-wallet validation, UI polish, documentation, and final demo evidence. |
+| **Week 3** | **Circle Payout Controls & Integration** (Deliverables 2 & 3) | Fixed round contributions, scheduled recipient validation, payout-only-once checks, and Pay + Circle integration. |
+| **Week 4 (This Branch)** | **Full Integration, Multi-Wallet Testing & Docs** (Deliverable 3) | End-to-end multi-wallet validation, UI polish, documentation, and final demo evidence. |
 
 ---
 
