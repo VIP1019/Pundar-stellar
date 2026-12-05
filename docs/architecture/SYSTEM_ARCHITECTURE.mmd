@@ -1,0 +1,86 @@
+flowchart TB
+    subgraph Device["Android device"]
+        subgraph Presentation["Presentation layer"]
+            Auth["Login / Register"]
+            PayUI["Pay / Bill / QR screens"]
+            CircleUI["Circle / Proposal / Invite / Detail screens"]
+            HomeUI["Home / Activity / Send / Receive / Scan screens"]
+            UtilityUI["Cash-in / card / converter / bridge screens"]
+        end
+
+        subgraph AppCore["Application core"]
+            Nav["PundarNavigation"]
+            State["AppState"]
+            QR["QR payload and generation"]
+        end
+
+        subgraph Repositories["Data repositories"]
+            AuthRepo["AuthRepository"]
+            PayRepo["PayRepository"]
+            CircleRepo["CircleRepository"]
+            TxRepo["TransactionRepository"]
+            NotifyRepo["NotificationRepository"]
+            OtherRepos["Home / QR / Bill QR repositories"]
+            CurrencyRepo["CurrencyRepository and LocationCurrencyManager"]
+        end
+
+        subgraph Blockchain["Stellar integration"]
+            Wallet["StellarWalletManager"]
+            PayClient["PayStellarClient"]
+            Crypto["AES-256-GCM secret seed encryption"]
+        end
+    end
+
+    subgraph Firestore["Firebase Firestore"]
+        Users["users/{phone}"]
+        Bills["group_bills"]
+        Circles["circles and circle_join_requests"]
+        TxMeta["transactions / bill_qrs / qr_tokens"]
+        Notifications["users/{phone}/notifications"]
+    end
+
+    subgraph Stellar["Stellar Testnet"]
+        Horizon["Horizon"]
+        RPC["Soroban RPC"]
+        Faucet["Friendbot"]
+    end
+
+    subgraph Contract["Soroban contract"]
+        CircleContract["PundarCircleContract"]
+        Persistent["Persistent storage\nCircleConfig\nCircleState"]
+    end
+
+    subgraph Assets["Testnet assets"]
+        Native["Native XLM SAC"]
+        PundarAsset["PUNDAR asset and SAC"]
+    end
+
+    Auth --> AuthRepo
+    PayUI --> State
+    CircleUI --> State
+    HomeUI --> State
+    UtilityUI --> State
+    PayUI --> QR
+    Nav --> Presentation
+    State --> Repositories
+    Repositories --> Blockchain
+
+    AuthRepo --> Users
+    PayRepo --> Bills
+    PayRepo --> TxMeta
+    CircleRepo --> Circles
+    NotifyRepo --> Notifications
+    TxRepo --> TxMeta
+    OtherRepos --> Firestore
+    State --> CurrencyRepo
+
+    Wallet --> Crypto
+    Wallet --> Horizon
+    Wallet --> RPC
+    Wallet --> Faucet
+    PayClient --> Horizon
+
+    RPC --> CircleContract
+    CircleContract --> Persistent
+    CircleContract -->|"token transfer escrow/payout/refund"| Native
+    CircleContract -. "contract support; configured asset option" .-> PundarAsset

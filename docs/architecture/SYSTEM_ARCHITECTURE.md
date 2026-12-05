@@ -1,186 +1,414 @@
-# PUNDAR System Architecture
+# PUNDAR Final System Architecture
 
-## 1. System Overview
+**Document status:** MVP architecture baseline - not yet final system-wide architecture
+**Architecture date:** 2026-12-05
+**System scope:** Android client, Firebase/Firestore metadata, Stellar Testnet, and the Pundar Circle Soroban contract
+**Network:** Stellar Testnet only; no real-world monetary value
 
-**PUNDAR** (*Progressive Unified Network for Digital Asset Resilience*) is a mobile-first Android application that integrates two Stellar Testnet workflows into a single non-custodial experience:
-1. **PUNDAR Pay:** Shared-expense calculation and user-authorized payment settlement on Stellar Testnet.
-2. **PUNDAR Circle:** Voluntary, deterministic rotating community savings (*paluwagan*) governed by a Rust Soroban smart contract (`PundarCircleContract`) on Stellar Testnet.
+## 1. Executive Summary
 
-The architecture enforces strict separation between user interface metadata (stored off-chain) and financial settlement / Circle rule enforcement (executed and verified on Stellar Testnet).
+PUNDAR (Progressive Unified Network for Digital Asset Resilience) is a mobile-first Android fintech MVP with two integrated financial workflows:
 
----
+1. **PUNDAR Pay** calculates and records shared expenses, then submits separately authorized Stellar Testnet payments.
+2. **PUNDAR Circle** manages proposal consent, fixed member terms, on-chain contributions, deterministic payouts, and deadline refunds through the `PundarCircleContract` Soroban smart contract.
 
-## 2. Architecture Diagram
+The application follows a hybrid architecture:
+
+- **Off-chain:** user profiles, bill metadata, Circle proposals and consent, notifications, UI state, and PUNDAR Points.
+- **On-chain:** PUNDAR Pay settlements, locked Circle configuration and round state, Circle escrow contributions, payouts, and refunds.
+- **Local:** Compose UI state and the encrypted Stellar secret seed held by the Android wallet implementation.
+
+PUNDAR is non-custodial: each member provides an MPIN to authorize signing locally. The app does not hold one shared escrow key.
+
+## 1A. Coverage Assessment
+
+This document is **not yet a complete "entire system" architecture**. It covers the core PUNDAR Pay, PUNDAR Circle, wallet, Firestore, Stellar, and Soroban flows, but several implemented or prototype modules need dedicated architectural sections:
+
+**Explicitly excluded from this architecture scope:** PUNDAR Grow/portfolio/RWA features and Buy Load. These modules remain implemented in the source tree but are outside the Pay/Circle MVP architecture requested here.
+
+| Area | Current status | Architecture follow-up required |
+|---|---|---|
+| Authentication and registration | Implemented over phone-number documents and SharedPreferences | Document session lifecycle, MPIN verification, Firebase Auth migration, and key recovery |
+| Navigation and app shell | Jetpack Compose navigation and bottom navigation are implemented | Add the route inventory and screen-to-feature matrix |
+| Home, requests, notifications, score, activity | Implemented through multiple repositories and in-memory state | Document synchronization and source-of-truth boundaries |
+| QR scan/send/receive | Implemented with PUNDAR/Stellar payload parsing and Firestore anti-replay records | Add QR state machine and replay/expiry trust boundaries |
+| Cash-in and bridge flows | UI includes simulated methods plus Testnet Stellar payment execution | Distinguish UI simulation from real settlement; document payment limits and provider integration |
+| Link card, receive/send, XLM converter | Present as application features/routes | Document maturity, external dependencies, and which actions are real, simulated, or placeholder |
+| Location and currency | GPS/country detection plus CoinGecko XLM-fiat rates | Document permissions, cache/fallback behavior, and trust assumptions |
+| Settings and MPIN change | Implemented presentation and repository flows | Document credential changes, session invalidation, and encrypted-seed migration |
+| Supabase bootstrap schema | Present in the repository but not runtime-integrated | Separate it as legacy/non-runtime or define a future migration architecture |
+
+Accordingly, this document should be extended with a route inventory, module maturity matrix, complete sequence diagrams, external integration inventory, and operational/deployment/security runbooks before it is labeled **Final Enterprise/System-Wide Architecture**.
+
+## 2. Architectural Goals and Constraints
+
+| Goal | Architectural approach |
+|---|---|
+| Verifiable settlement | Stellar transaction hashes are persisted and can be opened in Stellar Expert Testnet |
+| Member-controlled signing | Each wallet decrypts its own secret seed briefly in memory after MPIN verification |
+| Deterministic Circle rules | Members, fixed contribution, payout order, token, and cycle duration are locked at Circle creation |
+| Coordinated off-chain workflows | Firestore repositories hold proposals and synchronization metadata |
+| No custody by PUNDAR | The app submits user-signed Testnet transactions to public Stellar services |
+| Testnet isolation | Horizon, Soroban RPC, Friendbot, and Testnet assets are the only active blockchain targets |
+| Resilient UI | Compose state and repositories support local rendering even when remote synchronization is unavailable |
+
+## 3. System Context
+
+```mermaid
+flowchart LR
+    Users["PUNDAR users\nOrganizers, members, payees"]
+
+    subgraph Pundar["PUNDAR MVP"]
+        App["Android application\nJetpack Compose"]
+    end
+
+    Firestore["Firebase Firestore\nProfiles and app metadata"]
+    Horizon["Horizon Testnet API"]
+    Soroban["Soroban Testnet RPC"]
+    Friendbot["Stellar Friendbot"]
+    Expert["Stellar Expert Testnet"]
+
+    Users -->|"Register, review, authorize, scan"| App
+    App <-->|"Users, bills, Circles, notifications"| Firestore
+    App <-->|"Accounts, balances, payments"| Horizon
+    App <-->|"Preflight, submit, poll, invoke"| Soroban
+    App -->|"Fund new Testnet accounts"| Friendbot
+    Users -->|"Verify transaction evidence"| Expert
+    Horizon --> Expert
+    Soroban --> Expert
+```
+
+## 4. Container Architecture
+
+| Container | Responsibility | Primary implementation |
+|---|---|---|
+| Android presentation | Navigation, forms, receipts, QR capture, status rendering | Jetpack Compose; `ui/screens`, `ui/components`, `PundarNavigation.kt` |
+| Application state | Shared in-memory state and cross-screen coordination | `ui/data/AppState.kt` |
+| Remote repositories | Firestore CRUD, synchronization, notifications, consent state | `data/remote/*.kt` |
+| Stellar wallet | Key generation, encrypted seed storage, signing, Horizon calls, Soroban invocations | `data/stellar/StellarWalletManager.kt` |
+| PUNDAR Pay SDK adapter | Payment construction, balance checks, stroop conversion | `data/stellar/PayStellarClient.kt` |
+| QR subsystem | PUNDAR/Stellar payload parsing and QR generation | `data/qr/*.kt` |
+| Navigation and app shell | Splash, auth, bottom navigation, feature routes, and permission handling | `PundarNavigation.kt`, `MainActivity.kt` |
+| Currency and location | Country detection, CoinGecko XLM-fiat rates, local cache/fallback | `LocationCurrencyManager.kt`, `CurrencyRepository.kt`, `CurrencyApi.kt` |
+| Home/payment utilities | Home, score, settings, notifications, send/receive, cash-in, card-linking, and XLM conversion | `ui/screens/home/*.kt` |
+| Firebase metadata store | Profiles, bills, Circles, transactions, notifications | Cloud Firestore |
+| Stellar services | Account and ledger operations | Horizon Testnet, Soroban RPC, Friendbot |
+| Circle contract | Circle config/state and SAC token escrow enforcement | Rust/Soroban `PundarCircleContract` |
+
+## 5. Final Component Diagram
 
 ```mermaid
 flowchart TB
-    subgraph AndroidApp["Android Application (app/)"]
-        UI_Pay["PUNDAR Pay Screens\nPayScreen · NewGroupBillScreen · BillDetailScreen · BillQrScreen"]
-        UI_Circle["PUNDAR Circle Screens\nCircleScreen · CreateCircleScreen · CircleInviteScreen · CircleDetailScreen"]
-        UI_Shared["Unified Wallet & Activity Screens\nHomeScreen · ActivityHistoryScreen · SendMoneyScreen · ScanScreen"]
-        State["AppState & Repositories\nPayRepository · CircleRepository · AuthRepository · NotificationRepository"]
-        WalletMgr["StellarWalletManager & PayStellarClient\nPBKDF2 + AES-256-GCM MPIN Key Encryption · XDR Builder"]
+    subgraph Device["Android device"]
+        subgraph Presentation["Presentation layer"]
+            Auth["Login / Register"]
+            PayUI["Pay / Bill / QR screens"]
+            CircleUI["Circle / Proposal / Invite / Detail screens"]
+            HomeUI["Home / Activity / Send / Receive / Scan screens"]
+            UtilityUI["Cash-in / card / converter / bridge screens"]
+        end
+
+        subgraph AppCore["Application core"]
+            Nav["PundarNavigation"]
+            State["AppState"]
+            QR["QR payload and generation"]
+        end
+
+        subgraph Repositories["Data repositories"]
+            AuthRepo["AuthRepository"]
+            PayRepo["PayRepository"]
+            CircleRepo["CircleRepository"]
+            TxRepo["TransactionRepository"]
+            NotifyRepo["NotificationRepository"]
+            OtherRepos["Home / QR / Bill QR repositories"]
+            CurrencyRepo["CurrencyRepository and LocationCurrencyManager"]
+        end
+
+        subgraph Blockchain["Stellar integration"]
+            Wallet["StellarWalletManager"]
+            PayClient["PayStellarClient"]
+            Crypto["AES-256-GCM secret seed encryption"]
+        end
     end
 
-    subgraph OffChain["Off-Chain Metadata Layer"]
-        Firestore["Firebase Firestore (users/{phone})\nDisplay names · Bill descriptions · Pre-activation Circle consent · Notifications"]
+    subgraph Firestore["Firebase Firestore"]
+        Users["users/{phone}"]
+        Bills["group_bills"]
+        Circles["circles and circle_join_requests"]
+        TxMeta["transactions / bill_qrs / qr_tokens"]
+        Notifications["users/{phone}/notifications"]
     end
 
-    subgraph StellarTestnet["Stellar Testnet Layer"]
-        Horizon["Horizon Testnet API\nhttps://horizon-testnet.stellar.org"]
-        Friendbot["Stellar Friendbot\nhttps://friendbot.stellar.org"]
-        SorobanRPC["Soroban Testnet RPC\nhttps://soroban-testnet.stellar.org:443"]
+    subgraph Stellar["Stellar Testnet"]
+        Horizon["Horizon"]
+        RPC["Soroban RPC"]
+        Faucet["Friendbot"]
     end
 
-    subgraph SorobanContracts["Soroban Smart Contracts (circle_contract/)"]
-        CircleSC["PundarCircleContract\nCDXTYQK2RGIHTAXEAJPJKFLT63H2G3SDXNHGOHSXFZJQKI77UJSJP2XS"]
-        PundarSAC["Project-Issued PUNDAR Asset SAC\nCBORS4GVXZEHK46DUBRAQX7ZC6URRK6VXOU6JRKRQQN2HYTQYRET6MQD"]
-        NativeSAC["Native Testnet XLM SAC\nCDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"]
+    subgraph Contract["Soroban contract"]
+        CircleContract["PundarCircleContract"]
+        Persistent["Persistent storage\nCircleConfig\nCircleState"]
     end
 
-    UI_Pay --> State
-    UI_Circle --> State
-    UI_Shared --> State
-    State <--> Firestore
-    State --> WalletMgr
-    WalletMgr -->|Account lookup & Payment tx| Horizon
-    WalletMgr -->|Testnet account funding| Friendbot
-    WalletMgr -->|Simulate, sign & send Soroban tx| SorobanRPC
-    SorobanRPC --> CircleSC
-    CircleSC -->|Escrow contribute & payout transfer| PundarSAC
-    CircleSC -->|Fallback SAC transfer| NativeSAC
+    subgraph Assets["Testnet assets"]
+        Native["Native XLM SAC"]
+        PundarAsset["PUNDAR asset and SAC"]
+    end
+
+    Auth --> AuthRepo
+    PayUI --> State
+    CircleUI --> State
+    HomeUI --> State
+    UtilityUI --> State
+    PayUI --> QR
+    Nav --> Presentation
+    State --> Repositories
+    Repositories --> Blockchain
+
+    AuthRepo --> Users
+    PayRepo --> Bills
+    PayRepo --> TxMeta
+    CircleRepo --> Circles
+    NotifyRepo --> Notifications
+    TxRepo --> TxMeta
+    OtherRepos --> Firestore
+    State --> CurrencyRepo
+
+    Wallet --> Crypto
+    Wallet --> Horizon
+    Wallet --> RPC
+    Wallet --> Faucet
+    PayClient --> Horizon
+
+    RPC --> CircleContract
+    CircleContract --> Persistent
+    CircleContract -->|"token transfer escrow/payout/refund"| Native
+    CircleContract -. "contract support; configured asset option" .-> PundarAsset
 ```
 
----
+The standalone source for this diagram is [`SYSTEM_ARCHITECTURE.mmd`](./SYSTEM_ARCHITECTURE.mmd). In Markdown, GitHub and Mermaid-compatible viewers render the source above directly.
 
-## 3. Android Application Structure (`app/src/main/java/com/example/pundarapp`)
+## 6. PUNDAR Pay Flow
 
-- **`data/stellar/`**
-  - `StellarWalletManager.kt`: Keypair generation, MPIN-based PBKDF2 + AES-256-GCM seed encryption/decryption, Friendbot funding, Horizon payment submission, and Soroban contract invocations (`create_circle`, `contribute`, `request_payout`, `check_and_payout`, `check_and_dissolve`, `get_circle_state`).
-  - `PayStellarClient.kt`: Soneso KMP Stellar SDK client for shared-expense payment settlements, balance queries, and stroop conversions.
-- **`data/remote/`**
-  - `AuthRepository.kt`: Verified user registration, phone/Stellar public key lookup (`findRegisteredUser`), encrypted seed persistence, and off-chain participation standing.
-  - `PayRepository.kt`: Shared-expense bill creation, participant share tracking, and settlement synchronization.
-  - `CircleRepository.kt`: Pre-activation Circle proposal persistence, terms versioning (`v1`, `v2`, ...), member consent/decline recording, pre-activation member replacement/addition/terms revision, Soroban activation locking, round contribution recording, and payout recording.
-  - `NotificationRepository.kt`: Cross-user notification delivery for bill requests, Circle invitations, declines, and terms revisions.
-- **`ui/screens/pay/`**
-  - `PayScreen.kt`, `NewGroupBillScreen.kt`, `BillDetailScreen.kt`, `BillQrScreen.kt`, `InstantSettlementScreen.kt`.
-- **`ui/screens/circle/`**
-  - `CircleScreen.kt`, `CreateCircleScreen.kt`, `CircleInviteScreen.kt`, `CircleDetailScreen.kt`.
-- **`ui/screens/home/`**
-  - `HomeScreen.kt`, `ActivityHistoryScreen.kt`, `RequestsScreen.kt`, `NotificationScreen.kt`, `SendMoneyScreen.kt`, `ReceiveMoneyScreen.kt`, `ScanScreen.kt`, `QrSendConfirmScreen.kt`.
+1. The organizer creates a group bill and selects registered PUNDAR participants.
+2. `NewGroupBillScreen` and `PayRepository` divide the bill and persist the bill/member metadata.
+3. Participants review pending requests and authorize their own settlement.
+4. `StellarWalletManager` decrypts the participant's secret seed using the MPIN, builds and signs a Stellar payment, and submits it through Horizon.
+5. Horizon returns a transaction hash and ledger information.
+6. `PayRepository`, `AppState`, and `TransactionRepository` record the member settlement and append UI/transaction evidence.
+7. The bill becomes `SETTLED` when all tracked participants are paid.
 
----
+Payment and bill amounts in the app are display/domain values. On-chain submission uses Stellar stroops (1 XLM = 10,000,000 stroops) and a validated Stellar public key.
 
-## 4. PUNDAR Pay Component
+## 7. PUNDAR Circle Lifecycle
 
-1. **Creation & Share Calculation:** An organizer creates a bill in `NewGroupBillScreen.kt` with a total amount and selects verified registered participants. The platform divides or allocates each participant's share deterministically.
-2. **Invitation & Review:** Invited participants see the bill in `PayScreen.kt` and `RequestsScreen.kt`.
-3. **Non-Custodial Settlement:** When a participant taps settle, they enter their 4-digit MPIN. `StellarWalletManager.decryptSecretSeed` decrypts their Stellar secret seed locally in memory, signs a Stellar Testnet payment transaction to the bill creator's Stellar public key, and submits it to `https://horizon-testnet.stellar.org`.
-4. **Verification:** The returned Stellar transaction hash is saved on the bill record and rendered as a clickable Stellar Expert Testnet link.
+### 7.1 Proposal and consent
 
----
+1. The organizer defines the name, fixed contribution, schedule, and fixed payout order.
+2. `CircleRepository` stores the proposal with `AWAITING_ACCEPTANCE`.
+3. The twelve contract clauses and complete roster are presented for explicit member review.
+4. Acceptance is recorded for a specific terms version. Stale or mismatched acceptance is rejected.
+5. A decline changes the lifecycle to `DECLINED_REVISION_NEEDED`. The organizer may replace/remove the declined member or revise terms.
+6. Any roster or terms revision increments the terms version and resets non-organizer consent to pending.
 
-## 5. PUNDAR Circle Component
+Activation is permitted only when all final members accept the exact current terms version.
 
-1. **Step 1 & 1B — Parameters & Member Allocation (`CreateCircleScreen.kt`):**
-   - Organizer sets the Circle name, fixed contribution amount, schedule (`Bi-weekly` or `Monthly`), and predetermined fixed rotating payout order (`1..N`). Random selection is prohibited.
-   - Organizer reviews all 12 contract clauses (`a - l`) and issues the proposal (`termsVersion = 1`, `lifecycleStatus = "AWAITING_ACCEPTANCE"`).
-2. **Step 2 — Member Consent & Pre-Activation Revisions (`CircleInviteScreen.kt` & `CircleDetailScreen.kt`):**
-   - Each invited member logs into their own account, reviews the 12 clauses and full member roster, and explicitly accepts or declines.
-   - If any member declines, `lifecycleStatus` becomes `"DECLINED_REVISION_NEEDED"`, keeping the Circle inactive and notifying the organizer and all other members.
-   - Only the organizer can replace a declined member, remove a declined member (`Continue with N-1 members`), add a verified member, or revise the proposed terms before activation. Every pre-activation change increments `termsVersion + 1` and resets all non-organizer members to `PENDING` (`acceptedTermsVersion = 0`).
-3. **Step 3 — Soroban Activation & Immutability Lock (`CircleDetailScreen.kt` -> `StellarWalletManager.activateCircleOnTestnet`):**
-   - Enabled only when 100% of final members have accepted the exact same `termsVersion`.
-   - Invokes `create_circle` on `PundarCircleContract`, locking the member list, fixed contribution, schedule, payout order, and derived payout amount (`contribution * memberCount`).
-4. **Step 4 — Fixed Round Contributions & Deterministic Payout (`CircleDetailScreen.kt`):**
-   - Each enrolled member authorizes their own fixed contribution (`contribute`) using their 4-digit MPIN.
-   - Once `contributedCount == totalMembers`, any enrolled member can invoke `request_payout` / `check_and_payout`.
-5. **Step 5 — Released Paluwagan Invoice (`Step5ReleasedPaluwaganInvoice`):**
-   - Displays the recipient, deterministic payout amount, round number, timestamp, and clickable Stellar Testnet transaction hash.
+### 7.2 Activation
 
----
+The organizer calls `activateCircleOnTestnet` with the approved member list and payout order.
 
-## 6. Wallet Manager and Authorization Flow
+The Android wallet:
 
-- **Key Generation:** `KeyPair.random()` generates an Ed25519 Stellar keypair during registration.
-- **Local Encryption:** The 56-character `S...` secret seed is encrypted with `AES/GCM/NoPadding` using a 256-bit key derived from `(userMpin + BuildConfig.STELLAR_PEPPER)` via `PBKDF2WithHmacSHA256` (10,000 iterations, random 16-byte salt, 12-byte GCM IV).
-- **In-Memory Signing & Zeroization:** During transaction signing, the seed is decrypted into a `CharArray`, used to construct a `KeyPair`, and cleared immediately inside a `finally { clearCharArray(it) }` block. Private keys are never logged or sent over the network.
+1. Validates every Stellar address.
+2. Funds missing Testnet member accounts through Friendbot.
+3. Converts the contribution to stroops.
+4. Builds a `create_circle` Soroban invocation.
+5. Simulates the transaction, adds transaction data and resource fee, signs, submits, and polls until success.
+6. Persists the returned Soroban Circle ID and activation transaction hash off-chain.
 
----
+Current activation behavior uses the native Testnet XLM SAC as `token_address`. It does not silently replace a failed Soroban call with a plain XLM payment.
 
-## 7. Stellar SDK, Horizon API, and Soroban RPC Interaction
+### 7.3 Contributions
 
-- **Horizon Testnet (`https://horizon-testnet.stellar.org`):** Used for account existence/sequence checks (`server.accounts().account(publicKey)`), balance queries, and PUNDAR Pay payment transaction submission.
-- **Soroban Testnet RPC (`https://soroban-testnet.stellar.org:443`):**
-  1. Builds an `InvokeHostFunctionOperation` with XDR-encoded `SCVal` arguments (`Scv.toVec`, `Scv.toAddress`, `Scv.toInt128`, `Scv.toUint64`).
-  2. Runs preflight simulation via `sorobanServer.simulateTransaction(transactionPreflight)` to obtain footprint data (`transactionData`) and `minResourceFee`, or to catch contract panics early.
-  3. Attaches `setSorobanData(simulateResponse.transactionData)`, signs with the user's `KeyPair`, and submits via `sorobanServer.sendTransaction(transaction)`.
-  4. Polls `sorobanServer.getTransaction(hash)` until `GetTransactionStatus.SUCCESS` and parses the XDR return value (`meta.v3.sorobanMeta.returnValue`).
+Each member:
 
----
+1. Reviews the fixed on-chain contribution.
+2. Supplies the MPIN.
+3. Locally decrypts the secret seed.
+4. Calls Soroban `contribute(circle_id, member, amount)`.
 
-## 8. Smart Contract Architecture (`circle_contract/src/lib.rs`)
+The contract requires the sender to authorize, a member address, the exact fixed amount, an active round, and no duplicate contribution. It transfers the SAC token from the member to the contract and updates persistent round state.
 
-`PundarCircleContract` stores two persistent structures per `circle_id`:
-- **`CircleConfig` (Immutable after `create_circle`):**
-  - `members: Vec<Address>`
-  - `contribution_amount: i128`
-  - `payout_order: Vec<Address>`
-  - `token_address: Address`
-  - `cycle_duration: u64`
-- **`CircleState` (Updated per contribution/payout):**
-  - `current_cycle: u32`
-  - `contributions: Map<Address, bool>`
-  - `next_payout_index: u32`
-  - `pooled_amount: i128`
-  - `cycle_deadline: u64`
-  - `dissolved: bool`
-  - `completed: bool`
-  - `paid_rounds: Vec<u32>`
+### 7.4 Payout
 
-### Contract Entrypoints
-- `init(env, admin)`: Initializes the contract instance once.
-- `create_circle(env, members, contribution_amount, payout_order, token_address, cycle_duration) -> u64`: Validates `members.len() >= 2`, unique member addresses, `contribution_amount > 0`, `cycle_duration > 0`, and a 1-to-1 permutation between `members` and `payout_order`. Locks `CircleConfig` and initializes Round 1 `CircleState`.
-- `contribute(env, circle_id, member, amount)`: Requires `member.require_auth()`, checks `!dissolved && !completed`, verifies `amount == cfg.contribution_amount`, verifies `cfg.members.contains(&member)`, rejects duplicate contribution in the active round, and transfers `amount` from `member` to the contract via `token::Client::new(&env, &cfg.token_address).transfer`.
-- `request_payout(env, circle_id, caller, requested_recipient, requested_amount)`: Requires `caller.require_auth()`, verifies `cfg.members.contains(&caller)`, verifies `requested_recipient` equals `cfg.payout_order.get(state.next_payout_index)`, verifies `requested_amount == cfg.contribution_amount * (cfg.members.len() as i128)`, and executes the round payout.
-- `check_and_payout(env, circle_id)`: Verifies 100% member contributions for the active round, derives the scheduled recipient and exact payout amount from locked state, prevents duplicate payout via `paid_rounds`, transfers the pooled escrow to the recipient, and advances to the next round (or marks `completed = true`).
-- `check_and_dissolve(env, circle_id)`: If `env.ledger().timestamp() >= state.cycle_deadline` and the round is incomplete, refunds all members who contributed during that round and marks `dissolved = true`.
-- `get_circle_state(env, circle_id) -> CircleState`: Read-only query returning the current on-chain state.
+An enrolled member may call `request_payout`, providing the currently scheduled recipient and derived amount. The contract independently verifies:
 
----
+- caller membership and authorization;
+- active, non-dissolved state;
+- recipient equals `payout_order[next_payout_index]`;
+- amount equals fixed contribution multiplied by member count;
+- every member contributed;
+- pooled escrow equals the deterministic payout; and
+- the active round has not already been paid.
 
-## 9. Project-Issued Testnet Asset Configuration
+`check_and_payout` derives the recipient and amount from locked state and performs the same payout guard and escrow transfer. After success, the contract marks the round paid, advances the round, resets contribution flags, and completes after the final payout.
 
-- **Asset Code:** `PUNDAR`
-- **Issuer Public Key (Testnet):** `GCAF5BKYUJGBPVMVOKKKLQMIHSGFGBB2D32L62N2LPRCZWSXJGIH3L57`
-- **Stellar Asset Contract (SAC) Address:** `CBORS4GVXZEHK46DUBRAQX7ZC6URRK6VXOU6JRKRQQN2HYTQYRET6MQD`
-- **Purpose:** Used as the Soroban `token_address` for PUNDAR Circle contributions, escrow accounting, and payouts. It carries no real-world monetary value. Native Testnet XLM (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`) is used for network transaction fees, minimum account reserves, and fallback Testnet transfers when a wallet has not yet added a custom asset trustline.
+### 7.5 Dissolution
 
----
+After the cycle deadline, `check_and_dissolve` may be invoked. The contract refunds each member who contributed that round, sets `dissolved`, and clears pooled amount. The Android wallet authorizes the invocation locally but does not control whether the contract releases funds.
 
-## 10. On-Chain vs. Off-Chain Data & Error Handling
+## 8. On-Chain and Off-Chain Data Boundaries
 
-| Data / Event | Storage Location | Verification Mechanism |
+| Data | Location | Authority |
 |---|---|---|
-| Shared-expense payment settlement | On-Chain (Stellar Testnet) | Horizon / Stellar Expert transaction hash |
-| Locked Circle config & round state | On-Chain (Soroban Persistent Storage) | `get_circle_state` simulation & contract deployment tx |
-| Circle contributions & payouts | On-Chain (Soroban SAC token transfer events) | Soroban invocation transaction hash on Stellar Expert |
-| Pre-activation consent & terms revisions | Off-Chain (Firestore `user_circles`) | Enforced by `CircleRepository` before `create_circle` is enabled |
-| Bill descriptions, names, UI filters | Off-Chain (Firestore / Local UI state) | Application display layer |
-| PUNDAR Points (`pundarScore`) | Off-Chain (Firestore user profile) | Informational participation indicator only (non-monetary) |
+| User identity, MPIN field, Stellar public key, encrypted seed | Firestore user document | Firestore repository and app rules |
+| Bill description, participant shares, bill status | Firestore `group_bills` | Pay repository |
+| Settlement transaction hash | Firestore bill/member and transaction records | Horizon transaction |
+| Pre-activation terms, consent, revisions | Firestore Circle metadata | Circle repository |
+| Notifications | Firestore subcollection | Notification repository |
+| PUNDAR Points | Firestore user profile | Off-chain participation indicator |
+| Member list, fixed amount, payout order, token, cycle duration | Soroban persistent `CircleConfig` | Immutable after creation |
+| Round, contribution flags, escrow, deadline, payout history | Soroban persistent `CircleState` | Soroban contract |
+| Native/XLM and asset balances | Stellar ledger | Stellar/SAC |
+| Local MPIN entry and secret seed | Android process memory | User action and wallet encryption |
 
-### Error Handling
-- **Preflight Simulation Failures:** If a Soroban call violates contract rules (duplicate payment, wrong amount, incomplete round, wrong recipient), `sorobanServer.simulateTransaction` returns an error immediately and the app surfaces the rejection without submitting a failing on-chain transaction.
-- **Permission & Network Resilience:** `CircleRepository` and `NotificationRepository` synchronize participant state across each member's permitted `users/{phone}` document and merge state deterministically (`mergeCircleStates`) so multi-user updates succeed reliably.
+The Supabase SQL file in the repository is legacy/bootstrap material and is not a runtime dependency of the Kotlin application. The active metadata backend is Firebase Firestore.
 
----
+## 9. Stellar and Soroban Integration
 
-## 11. Trust Model and Security Limitations
+### 9.1 External endpoints
 
-- **User-Authorized Non-Custodial Control:** Users authorize every blockchain operation with their 4-digit MPIN. PUNDAR operators cannot redirect a scheduled Circle payout or alter the locked contribution or payout amount after activation.
-- **Limitations:**
-  - All operations run on **Stellar Testnet** using assets with no real-world value.
-  - User-controlled wallets do not eliminate smart-contract bugs; functional tests verify expected contract rules but are not a formal third-party security audit.
-  - Losing wallet credentials or MPIN access is irreversible.
-  - The smart contract cannot compel an off-chain member to pay; if a member defaults, payout is blocked until all contributions arrive or `check_and_dissolve` refunds contributors after the cycle deadline.
+| Endpoint | Use |
+|---|---|
+| `https://horizon-testnet.stellar.org` | Account lookup, balances, and Horizon payment submission |
+| `https://soroban-testnet.stellar.org:443` | Soroban preflight, transaction submission, polling, and state reads |
+| `https://friendbot.stellar.org` | Testnet account funding |
+| Stellar Expert Testnet | User-facing verification of transaction hashes |
+
+### 9.2 Soroban invocation sequence
+
+1. Build XDR `SCVal` arguments.
+2. Construct an `InvokeHostFunctionOperation`.
+3. Preflight with `simulateTransaction`.
+4. Attach transaction data and resource fee.
+5. Sign with the MPIN-authorized in-memory keypair.
+6. Submit with `sendTransaction`.
+7. Poll `getTransaction` until success or terminal failure.
+8. Read the return value or report a contract/XDR error.
+
+### 9.3 Configured assets
+
+| Asset | Identifier | Current role |
+|---|---|---|
+| Native Testnet XLM SAC | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` | Default Circle `token_address` in `activateCircleOnTestnet` |
+| PUNDAR asset issuer | `GCAF5BKYUJGBPVMVOKKKLQMIHSGFGBB2D32L62N2LPRCZWSXJGIH3L57` | Project-issued Testnet asset identifier |
+| PUNDAR asset SAC | `CBORS4GVXZEHK46DUBRAQX7ZC6URRK6VXOU6JRKRQQN2HYTQYRET6MQD` | Contract-compatible asset option; not selected by the current activation path |
+
+The PUNDAR SAC identifier in source is `CBORS4GVXZEHK46DUBRAQX7ZC6URRK6VXOU6JRKRQQN2HYTQYRET6MQD`.
+
+## 10. Wallet Security and Key Management
+
+The secret seed lifecycle is:
+
+1. `KeyPair.random()` creates an Ed25519 Stellar keypair.
+2. A 16-byte random salt and 12-byte random GCM IV are generated.
+3. PBKDF2-HMAC-SHA256 derives a 256-bit key from `(MPIN + STELLAR_PEPPER)` for 10,000 iterations.
+4. AES-256-GCM encrypts the seed before persistence.
+5. For signing, the app decrypts the seed into a `CharArray`, creates the keypair, signs locally, and clears the array in a `finally` block.
+
+The MPIN is user-entered authorization for local signing. The current Firestore rules and repositories also require hardening before a production deployment. In particular:
+
+- phone-number document IDs are not proof of end-user identity;
+- MPIN is not the only or complete authentication boundary;
+- Firestore authorization must not rely on unrestricted read/create paths;
+- the compiled pepper must be a secure build/environment secret, not an assumption of trust;
+- real authentication and server-side authorization are required for Mainnet or real-value use.
+
+## 11. Error Handling and Recovery
+
+| Failure | Handling |
+|---|---|
+| Invalid or missing Stellar public key | Reject locally before transaction construction |
+| Insufficient XLM or account reserve | Block signing and show a balance/reserve error |
+| Friendbot funding failure | Return failure and preserve the account/wallet state |
+| Soroban preflight rejection | Surface the contract rule violation before submission |
+| Duplicate contribution or payout | Contract simulation rejects the invocation |
+| Transaction submission timeout/failure | Preserve transaction result state and allow a verified retry path |
+| Firestore unavailable | Repository errors are mapped to user-facing messages; local state may remain usable |
+| Stale Circle terms | Versioned consent rejects acceptance and activation |
+| Incomplete contributions | Payout contract entrypoint rejects payout |
+| Deadline not reached | Dissolution contract entrypoint rejects refund |
+
+## 12. Deployment and Runtime Topology
+
+```text
+Android user device
+  ├─ Compose UI
+  ├─ AppState
+  ├─ Remote repositories
+  ├─ Wallet key encryption and signing
+  └─ Network clients
+       ├─ Firebase Firestore
+       ├─ Horizon Testnet
+       ├─ Soroban Testnet RPC
+       └─ Friendbot Testnet
+                    │
+                    └─ Stellar Testnet ledger
+                         ├─ PundarCircleContract
+                         ├─ Native XLM SAC
+                         └─ PUNDAR asset/SAC (available, not current default)
+```
+
+Build targets:
+
+- Android compile SDK 36; minimum SDK 26; target SDK 35.
+- Jetpack Compose, Kotlin 2.2.21, Android Gradle Plugin 8.12.0.
+- Firestore SDK through Firebase BoM 33.8.0.
+- Soneso Stellar SDK and Lightsail Stellar SDK.
+- Soroban SDK 22.0.11 in the Rust contract.
+
+## 13. Contract API
+
+| Entrypoint | Authorization and effect |
+|---|---|
+| `init(env, admin)` | Initializes contract instance and Circle counter once |
+| `create_circle(...) -> u64` | Validates and locks member and payout configuration; initializes round 1 |
+| `contribute(circle_id, member, amount)` | Requires member auth and exact fixed amount; transfers SAC escrow |
+| `request_payout(circle_id, caller, recipient, amount)` | Requires member auth and validates the deterministic recipient/amount |
+| `check_and_payout(circle_id)` | Verifies full contribution and pooled state, then pays and advances |
+| `check_and_dissolve(circle_id)` | Refunds contributors after deadline and marks Circle dissolved |
+| `get_circle_state(circle_id) -> CircleState` | Read-only round state |
+
+## 14. Quality and Verification
+
+Existing automated coverage includes:
+
+- Android unit tests for Circle lifecycle and member consent/revision;
+- multi-wallet Pay and Circle state-transition tests;
+- QR payload tests;
+- stroop conversion tests;
+- Soroban Rust tests for duplicate contributions, incomplete rounds, wrong recipient/amount, wrong callers, payout duplicates, and dissolution/refunds;
+- snapshot data for contract behavior.
+
+Validation commands:
+
+```powershell
+.\gradlew.bat testDebugUnitTest
+.\gradlew.bat assembleDebug
+cargo test --manifest-path circle_contract\Cargo.toml
+```
+
+Contract tests are functional verification, not a formal security audit.
+
+## 15. Known Limitations and Production Gaps
+
+1. PUNDAR is Testnet-only and must not be presented as a real-money service.
+2. The current `CircleActivationResult` uses native Testnet XLM SAC, while PUNDAR asset constants exist but are not used as the default Circle token.
+3. Firestore currently has no Firebase Auth dependency in the application; authentication and authorization require strengthening.
+4. The Firestore rules allow broad reads and shape-based writes in this MVP. Production needs authenticated, server-side, least-privilege authorization.
+5. A lost MPIN or secret seed is not recoverable.
+6. The contract can enforce a member's contribution behavior but cannot compel a non-paying user to fund a round.
+7. UI and off-chain Circle state must remain synchronized with confirmed on-chain transaction results.
+8. Secret seed encryption is local; device compromise remains a key-management risk.
+9. Formal adversarial review and a third-party smart-contract audit are needed before real-value use.
+10. The Supabase schema is legacy and could drift from Firestore's runtime model unless removed or clearly marked as non-runtime.
